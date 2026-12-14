@@ -8,7 +8,7 @@
 
 > **위치**: 이 폴더(`kookmin_map/`)는 학위 논문 저장소 PseudoLanguage-WAM 안에 통합된 캠퍼스 지도·시뮬레이션·강화학습 부분이다.
 > WAM(LaQ-AD) 폐루프 실험(`rl/wam_cl/`)은 저장소 루트의 `bench2drive/`(B2D 평가기·에이전트)를 쓴다. 스크립트의 `third_party/PseudoLanguage-WAM` 경로는 저장소 루트를 뜻한다.
-> 체크포인트·지도·실험 결과는 Hugging Face `SelfDriving-VLA/laq-ad-local-pc` 의 `kookmin_map/` 폴더(비공개)에 같은 버전으로 있다. 버전은 git 태그 `kookmin-map-vYYYY-MM-DD` 로 맞춘다.
+> 체크포인트·지도·실험 결과는 Hugging Face `SelfDriving-VLA/PL-WAM-local-pc` 의 `kookmin_map/` 폴더(비공개)에 같은 버전으로 있다. 버전은 git 태그 `kookmin-map-vYYYY-MM-DD` 로 맞춘다.
 
 | 구성 | 위치 | 내용 |
 |---|---|---|
