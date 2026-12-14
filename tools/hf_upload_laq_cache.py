@@ -1,5 +1,5 @@
 """수정(2026-10-26): 사용자 결정 "클라우드 서버로 옮긴다, 학습·평가 자료 전체를 HF 에서 받는다" + "PRO 구독 후 올림" —
-   교사 토큰 캐시(data/nuscenes/laq_cache, 34,149 표본 × 7 폴더 ≈ 249 GB)를 비공개 데이터 저장소 laq-ad-nuscenes-v2 의
+   교사 토큰 캐시(data/nuscenes/laq_cache, 34,149 표본 × 7 폴더 ≈ 249 GB)를 비공개 데이터 저장소 PL-WAM-nuscenes-v2 의
    teacher/laq_cache_shards/ 에 묶음(tar)으로 올린다.
    묶는 이유: 파일이 약 24만 개라 HF 권장 한도(저장소당 10만 파일, 폴더당 1만 파일)를 넘는다. bf16 값이라 압축 이득이 없어 비압축 tar.
    - 표본 토큰을 정렬해 SHARD 개씩 자른다. 묶음 i = 그 표본들의 <폴더>/<token>.pt 7 개씩(폴더 구조 그대로).
@@ -33,7 +33,7 @@ def main():
     ap.add_argument("--repo", default=None)
     a = ap.parse_args()
     api = HfApi()
-    repo = a.repo or f"{api.whoami()['name']}/laq-ad-nuscenes-v2"
+    repo = a.repo or f"{api.whoami()['name']}/PL-WAM-nuscenes-v2"
     os.makedirs(a.stage, exist_ok=True)
 
     tokens = sorted(n[:-3] for n in os.listdir(f"{CACHE}/context") if n.endswith(".pt"))

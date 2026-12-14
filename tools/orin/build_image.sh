@@ -9,5 +9,5 @@ for v in BASE_IMAGE TORCH_INDEX TORCH_VERSION TORCHVISION_VERSION NUMPY_VERSION 
   [ -n "${!v:-}" ] && ARGS+=(--build-arg "$v=${!v}")
 done
 sha256sum -c SHA256SUMS --quiet
-docker build "${ARGS[@]}" -t laq-ad-orin:latest -f orin/Dockerfile .
-echo "이미지 laq-ad-orin:latest 빌드 완료. 실행: bash orin/run_container.sh"
+docker build "${ARGS[@]}" -t PL-WAM-orin:latest -f orin/Dockerfile .
+echo "이미지 PL-WAM-orin:latest 빌드 완료. 실행: bash orin/run_container.sh"

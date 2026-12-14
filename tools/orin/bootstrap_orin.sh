@@ -3,7 +3,7 @@
 #   사용: HF_TOKEN=hf_xxx bash bootstrap_orin.sh [--flash]      (--flash: flash-attn 소스 빌드 포함, 수 시간)
 #   선행: JetPack 6.x(L4T r36.4) 설치, docker + nvidia-container-runtime(기본 런타임), 디스크 40 GB 이상, 인터넷(apt·pip·HF).
 set -euo pipefail
-REPO_ID=${LAQ_HF_REPO:-SelfDriving-VLA/laq-ad-orin}
+REPO_ID=${LAQ_HF_REPO:-SelfDriving-VLA/PL-WAM-orin}
 DEST=${LAQ_ORIN_DIR:-$HOME/laq-ad-orin}
 : "${HF_TOKEN:?HF_TOKEN(읽기 권한 토큰)을 export 하고 실행}"
 command -v docker >/dev/null || { echo "docker 가 없다"; exit 1; }

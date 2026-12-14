@@ -1,13 +1,14 @@
+# 수정(2026-12-14): 최상위 출력 폴더만 무시 — 앞의 evaluation/·data/ 가 코드 폴더(models/loader/evaluation 등)까지 빼서 저장소에 올라가지 않았다
 __pycache__/
 *.pyc
 *.so
 build/
 *.egg-info/
-work_dirs/
-results/
-evaluation/
-data/
-ckpts/
+/work_dirs
+/results
+/evaluation
+/data
+/ckpts
 *.pth
 *.pkl
 *.log

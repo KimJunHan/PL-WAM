@@ -1,4 +1,4 @@
-# PseudoLanguage-WAM
+# PL-WAM (Physical Language World Action Model)
 
 PseudoLanguage-WAM (World Action Model; code and checkpoint name: LaQ-AD) is a camera-only, end-to-end driving model built on the sparse-query single-decoder architecture of [HiP-AD](https://github.com/nullmax-vision/HiP-AD).
 A Qwen2-VL-2B teacher is fine-tuned to answer geometric questions about the scene: object position, size, heading and speed, 1/2/3 s displacement, map geometry, intent and action tokens.

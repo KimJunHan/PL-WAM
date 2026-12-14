@@ -26,7 +26,7 @@ def main():
     ap.add_argument("--tmp", default=None, help="묶음 임시 저장 폴더(기본 <out>/_dl)")
     a = ap.parse_args()
     api = HfApi()
-    repo = a.repo or f"{api.whoami()['name']}/laq-ad-nuscenes-v2"
+    repo = a.repo or f"{api.whoami()['name']}/PL-WAM-nuscenes-v2"
     tmp = a.tmp or f"{a.out}/_dl"
     os.makedirs(tmp, exist_ok=True)
     man = json.load(open(hf_hub_download(repo, f"{PREFIX}/MANIFEST.json", repo_type="dataset", local_dir=tmp)))

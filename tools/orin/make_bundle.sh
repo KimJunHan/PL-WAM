@@ -1,5 +1,5 @@
 #!/bin/bash
-# 수정(2026-11-19): 새 파일 — Hugging Face 번들(SelfDriving-VLA/laq-ad-orin) 폴더를 만든다. 서버(x86_64)에서 실행.
+# 수정(2026-11-19): 새 파일 — Hugging Face 번들(SelfDriving-VLA/PL-WAM-orin) 폴더를 만든다. 서버(x86_64)에서 실행.
 #   내용: orin/(Dockerfile·스크립트·파라미터) src/laq_ad_src.tar.gz(소스 스냅숏) third_party/mmcv-1.7.1-torch27.tar.gz
 #         checkpoints/<ckpt> data/kmeans/*.npy README.md bootstrap_orin.sh MANIFEST.json SHA256SUMS
 #   인자: [체크포인트 경로] [출력 폴더]. 기본 = 현재 B2D 2단계 EMA(iter_176064), results/orin_bundle_<날짜>/
