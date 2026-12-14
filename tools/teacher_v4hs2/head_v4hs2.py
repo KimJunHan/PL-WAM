@@ -83,16 +83,18 @@ class Layer2(nn.Module):
         self.sa = nn.MultiheadAttention(d, nh, dropout=drop, batch_first=True)
         self.ps = ProjSample(d)
         self.ps_prev = ProjSample(d)
-        self.g_prev = nn.Parameter(torch.zeros(()))                   # tanh(0) = 0: 이전 프레임 분기는 꺼진 채 시작
+        self.g_prev = nn.Parameter(torch.zeros(()))                   # tanh(0) = 0. 수정(2026-12-14): 공동 학습 시작 때 --g_prev_init(기본 0.1)으로 연다(train_sft_v4hs2b)
         self.ff = nn.Sequential(nn.Linear(d, ff), nn.ReLU(inplace=True), nn.Linear(ff, d))
         self.n1, self.n2, self.n3 = nn.LayerNorm(d), nn.LayerNorm(d), nn.LayerNorm(d)
 
-    def forward(self, q, qpos, xy, grid, P, grid_p=None, P_p=None):
+    def forward(self, q, qpos, xy, grid, P, grid_p=None, P_p=None, xy_p=None):
+        # 수정(2026-12-14): 이동 물체 거리 오차 — 이전 프레임은 물체가 dt 초 전에 있던 자리(xy_p = xy − v̂·dt)에서 읽는다.
+        #   종전에는 현재 자리 xy 를 그대로 써서, 1 초에 자기 크기보다 멀리 가는 이동 물체는 이전 프레임에서 배경을 읽었다. xy_p=None 이면 종전과 같다.
         x = q + qpos
         q = self.n1(q + self.sa(x, x, q, need_weights=False)[0])
         r = self.ps(q + qpos, xy, grid, P)
         if grid_p is not None:
-            r = r + torch.tanh(self.g_prev) * self.ps_prev(q + qpos, xy, grid_p, P_p)
+            r = r + torch.tanh(self.g_prev) * self.ps_prev(q + qpos, xy if xy_p is None else xy_p, grid_p, P_p)
         q = self.n2(q + r)
         return self.n3(q + self.ff(q))
 
@@ -131,23 +133,34 @@ class RegHead3D2(nn.Module):
             x = x + self.frame
         return x.permute(0, 1, 4, 2, 3).contiguous()                  # (B, 6, d, GH, GW)
 
-    def forward(self, feats, P, feats_prev=None, P_prev=None):
+    V_MAX = 30.0   # 수정(2026-12-14): 이전 프레임 표집 위치 이동에 쓰는 속도 추정의 상한(m/s) — 학습 초기 큰 출력이 표집점을 멀리 보내지 않게
+
+    def forward(self, feats, P, feats_prev=None, P_prev=None, dt_prev=None):
         """feats (B, 3072, 1536) 현재 프레임 20 층 영상 토큰, P (B, 6, 3, 4) proj_mats. 이전 프레임은 둘 다 주거나 둘 다 None(사전 학습)."""
         if (feats_prev is None) != (P_prev is None):
             raise ValueError("feats_prev 와 P_prev 는 함께 주어야 한다")
+        if feats_prev is not None and (dt_prev is None or tuple(dt_prev.shape) != (feats.shape[0],)):  # 수정(2026-12-14): 검토 — 학습과 다른 표집을 조용히 쓰지 않게
+            raise ValueError("이전 프레임이 있으면 dt_prev (B,) 초 단위가 필수다(학습과 같은 표집점 이동)")
         B = feats.shape[0]
         grid = self.to_grid(feats)
         grid_p = self.to_grid(feats_prev, prev=True) if feats_prev is not None else None
         q = self.qfeat.weight[None].expand(B, -1, -1)
         ref = torch.tanh(self.ref0)[None].expand(B, -1, -1)
         outs = []
+        # 수정(2026-12-14): 앞 층의 속도 출력(vx, vy; 현재 라이다 좌표 m/s, detach)으로 이전 프레임 표집점을 옮긴다(Sparse4D 의 앵커 운동 보정과 같은 방식).
+        #   첫 층은 v̂=0(종전과 같음). dt_prev (B,) 는 실제 과거 간격(초; 과거 없음 = 0). 새 파라미터가 없어 사전 학습 머리를 그대로 적재한다.
+        v_hat = torch.zeros(B, self.n_q, 2, device=feats.device)
         for L in self.layers:
-            q = L(q, self.qpe(H.fourier(ref)), ref * H.R_MAX, grid, P.float(), grid_p, None if P_prev is None else P_prev.float())
+            xy_m = ref * H.R_MAX
+            xy_p = None if (grid_p is None or dt_prev is None) else xy_m - v_hat * dt_prev.to(xy_m).view(B, 1, 1)
+            q = L(q, self.qpe(H.fourier(ref)), xy_m, grid, P.float(), grid_p, None if P_prev is None else P_prev.float(), xy_p)
             c = self.h_ctr(q)
             xy = torch.tanh(torch.atanh(ref.clamp(-0.999, 0.999)) + c[..., :2])
             outs.append(dict(logits=self.h_cls(q), xy=xy * H.R_MAX, z=c[..., 2], size=self.h_size(q), yaw=self.h_yaw(q),
                              dist=self.h_dist(q), speed=self.h_speed(q), disp=self.h_disp(q), q=q))
             ref = xy.detach()
+            v = outs[-1]["speed"][..., :2].detach()   # 수정(2026-12-14): 검토 — 성분별이 아니라 크기로 V_MAX 제한
+            v_hat = v * (self.V_MAX / v.norm(dim=-1, keepdim=True).clamp_min(self.V_MAX))
         return outs
 
 

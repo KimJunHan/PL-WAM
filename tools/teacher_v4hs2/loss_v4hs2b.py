@@ -15,7 +15,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import loss_v4hs2 as L2  # noqa: E402
 
-BETA = 0.5
+BETA = 0.5   # 논문 첫 설정. 수정(2026-12-14): 동적 오차 — 학습 진입점(train_head_v4hs2·train_sft_v4hs2b)의 --beta_nll 기본은 1.0
 PAPER_DENOMS = {"A": dict(gt=23.75, L=13.98, R=10.70), "B": dict(gt=24.70, L=14.72, R=10.39)}
 
 

@@ -129,7 +129,16 @@ def parse_args(argv=None):
     ap.add_argument("--stage_from", default=None, help="앞 단계 출력의 체크포인트 폴더(LoRA·머리·EMA 적재, 옵티마이저·일정은 새로)  수정(2026-12-14): 교사 v4HS2 — Nemotron-Cascade 다단계 SFT")
     ap.add_argument("--denoms_dir", default=None, help="denoms_fold{A,B}.json 폴더(없으면 논문 값)")  # 수정(2026-12-14): 교사 v4HS2
     ap.add_argument("--ema_decay", type=float, default=0.99)  # 수정(2026-12-14): 교사 v4HS2
-    ap.add_argument("--beta_nll", type=float, default=0.5)  # 수정(2026-12-14): 교사 v4HS2
+    ap.add_argument("--beta_nll", type=float, default=1.0,  # 수정(2026-12-14): 교사 v4HS2
+                    help="수정(2026-12-14): 동적 오차 — 0.5(논문 첫 설정) → 1.0: Laplace NLL 의 평균 기울기가 b 와 무관(L1 과 같음)해져 "
+                         "불확실성이 큰 이동 물체가 덜 배우지 않는다(b 최적점은 그대로)")
+    ap.add_argument("--dyn_weight", choices=["on", "off"], default="on",  # 수정(2026-12-14): 동적 오차
+                    help="이동 물체 속력 가중 w=(1+min(|v|/s0,cap))/w̄ 를 중심·거리·속도·변위 항에(loss_v4hs2.DYN)")
+    ap.add_argument("--dyn_s0", type=float, default=2.0)  # 수정(2026-12-14): 동적 오차
+    ap.add_argument("--dyn_cap", type=float, default=2.0)  # 수정(2026-12-14): 동적 오차
+    ap.add_argument("--dyn_log_every", type=int, default=50,  # 수정(2026-12-14): 동적 오차
+                    help="이 간격(optimizer step)마다 직전 구간 학습 묶음의 정지/이동/빠름 물체 거리·중심·속도 오차(마지막 층, 손실과 같은 짝)를 기록. 0 = 끔")
+    ap.add_argument("--g_prev_init", type=float, default=0.1)  # 수정(2026-12-14): 이동 물체 — 공동 학습 시작 때 이전 프레임 게이트 초기값(0 = 종전)
     ap.add_argument("--adam_beta2", type=float, default=0.999, help="Nemotron-Cascade SFT 는 0.95")  # 수정(2026-12-14): 교사 v4HS2
     ap.add_argument("--device", default=None, help="스모크용 'cpu' (CUDA_VISIBLE_DEVICES='' 일 때만)")
     ap.add_argument("--diag", action="store_true",  # 수정(2026-10-16): SFT 발산 원인 진단
@@ -187,7 +196,8 @@ _RESUME_KEYS = ("base", "data_dir", "special_tokens", "dtype", "rope", "system",
                 "lora_targets", "new_token_init", "epochs", "batch", "accum", "lr", "lr_tokens", "weight_decay", "warmup",
                 "clip", "drop_cmd_p", "drop_ego_p", "holdout_scenes", "holdout_file", "fold", "fold_file", "prev",
                 "frame_order", "holdout_every", "max_answer_tokens", "seed", "max_steps", "max_train_samples",
-                "max_holdout_samples", "smoke_fake_prev", "tf32", "sdpa", "navsim_sft_dir", "num_cams", "pixels")
+                "max_holdout_samples", "smoke_fake_prev", "tf32", "sdpa", "navsim_sft_dir", "num_cams", "pixels",
+                "beta_nll", "dyn_weight", "dyn_s0", "dyn_cap")  # 수정(2026-12-14): 동적 오차 — 재개 때 손실 설정이 조용히 바뀌지 않게
 _RESUME_PATH_KEYS = ("base", "data_dir", "special_tokens", "holdout_file", "fold_file", "navsim_sft_dir")
 
 
@@ -331,7 +341,54 @@ def diag_grads(lora_named, tok_p, tok, n_base):  # 수정(2026-10-16): SFT 발�
                 g_tok_rows_nonzero=int((rows > 0).sum()))
 
 
-def evaluate_holdout(pm, dl, device, rope, vis_cache=None):  # 수정(2026-11-09): hold-out 시각 캐시 — vis_cache(None = 종전 그대로)
+# 수정(2026-12-14): DDP — torchrun 다중 GPU(WORLD_SIZE>1)일 때만 쓰는 도구. 단일 프로세스(torchrun 없음)는 이 함수들을 부르지 않는다(종전 경로 그대로).
+#   방식: 학습 변수(LoRA·새 토큰 행·회귀 머리·조밀 머리) 기울기를 마이크로배치마다 각 GPU 에 쌓고(= DDP no_sync), optimizer step 직전에
+#   한 번 all-reduce 평균(= DDP 마지막 마이크로배치의 동기화)한다. DDP 감싸기(nn.parallel.DistributedDataParallel) 대신 이렇게 하는 이유:
+#   (i) 손실이 pm.forward 가 아니라 base.model 을 직접 부르므로(sft_common.lm_forward) DDP 의 forward 훅이 걸리지 않는다,
+#   (ii) 에폭 끝 잔여 묶음(예 13,055 = 816·16 − 1)에서 한 GPU 몫이 0 개일 수 있는데 그 GPU 도 같은 평균 기울기로 step 해야 한다,
+#   (iii) 어떤 GPU 에서 기울기를 안 받은 파라미터(find_unused_parameters 문제)는 0 으로, 모든 GPU 에서 안 받으면 None 그대로(단일 GPU 와 같이
+#   AdamW 가 건너뜀) 둔다. 수식은 DDP(평균) + no_sync 와 같다. 통신량 = 학습 변수 크기(fp32) × step 당 1 회.
+def ddp_info():  # 수정(2026-12-14): DDP — (world, rank, local_rank). torchrun 이 아니면 (1, 0, 0)
+    w = int(os.environ.get("WORLD_SIZE", "1"))
+    return w, int(os.environ.get("RANK", "0")), int(os.environ.get("LOCAL_RANK", "0"))
+
+
+class ShardedBatchSampler:  # 수정(2026-12-14): DDP — 기존 표집기(LengthGroupedBatchSampler, 같은 씨드·같은 순서)를 GPU 별로 나눈다
+    """inner 의 (skip 이후) 배치 목록에서 rank 번째부터 world 간격으로 가진다 → 전역 배치 i 는 GPU (i − skip) % world 가 맡는다.
+    skip 은 항상 accum(전역) 의 배수이거나 에폭 끝이므로, 전역 accum 묶음 k(배치 k·A..(k+1)·A−1)는 GPU 마다 A/world 개씩 같은 묶음에 든다."""
+
+    def __init__(self, inner, rank, world):
+        self.inner, self.rank, self.world = inner, rank, world
+
+    def __iter__(self):
+        return iter(list(iter(self.inner))[self.rank::self.world])
+
+    def __len__(self):
+        return len(self.inner.batches()[self.inner.skip:][self.rank::self.world])
+
+
+def ddp_allreduce_grads(params, world, scale=1.0):  # 수정(2026-12-14): DDP — 기울기 평균(× scale: 에폭 끝 잔여 묶음 보정, 단일 GPU 와 같은 값)
+    import torch
+    import torch.distributed as dist
+    dev = params[0].device
+    has = torch.tensor([float(p.grad is not None) for p in params], dtype=torch.float32, device=dev)
+    dist.all_reduce(has)
+    flat = torch.cat([(p.grad if p.grad is not None else torch.zeros_like(p)).reshape(-1) for p in params])
+    dist.all_reduce(flat)
+    flat.mul_(scale / world)
+    o = 0
+    for p, h in zip(params, has.tolist()):
+        n = p.numel()
+        if h > 0:                      # 어느 GPU 에서든 기울기를 받았으면 모든 GPU 가 같은 평균(안 받은 GPU 몫 = 0)
+            g = flat[o:o + n].view_as(p)
+            if p.grad is None:
+                p.grad = g.to(p.dtype).clone()  # 수정(2026-12-14): 독립 검토 — dtype 맞춤
+            else:
+                p.grad.copy_(g)
+        o += n
+
+
+def evaluate_holdout(pm, dl, device, rope, vis_cache=None, ddp=False):  # 수정(2026-11-09): hold-out 시각 캐시 — vis_cache(None = 종전 그대로)  # 수정(2026-12-14): DDP — ddp=True 면 GPU 별 몫의 합을 all-reduce
     import torch
     pm.eval()
     tot, n, acc_n, acc_s, act_s, act_n = 0.0, 0, 0, 0.0, 0.0, 0
@@ -348,6 +405,12 @@ def evaluate_holdout(pm, dl, device, rope, vis_cache=None):  # 수정(2026-11-09
             if "action_acc" in st:
                 k = int(b["is_action_label"][:, 1:][b["labels"][:, 1:] != -100].sum())
                 act_s += st["action_acc"] * k; act_n += k
+    if ddp:  # 수정(2026-12-14): DDP — hold-out 을 GPU 별로 나눠 평가했으므로 합을 모은다(float64)
+        import torch.distributed as dist
+        t = torch.tensor([tot, n, acc_s, acc_n, act_s, act_n], dtype=torch.float64, device=device)
+        dist.all_reduce(t)
+        tot, n, acc_s, acc_n, act_s, act_n = t.tolist()
+        n, acc_n, act_n = int(round(n)), int(round(acc_n)), int(round(act_n))
     pm.train()
     return dict(loss=tot / max(n, 1), tok_acc=acc_s / max(acc_n, 1),
                 action_tok_acc=(act_s / act_n) if act_n else None, n_tok=n)
@@ -360,7 +423,29 @@ def main(argv=None):
     import torch
     from torch.utils.data import DataLoader
     from transformers import get_cosine_schedule_with_warmup
+    # 수정(2026-12-14): DDP — torchrun(WORLD_SIZE>1)일 때만. --accum 은 '단일 GPU 기준 전역 accum' 그대로 해석(전역 유효 배치 = batch × accum,
+    #   step 수·steps_per_epoch·학습률 일정·재개 인자 비교 모두 단일 GPU 와 같음). GPU 당 accum = accum / world(나누어떨어져야 함).
+    world, rank, local_rank = ddp_info()
+    ddp = world > 1
+    if ddp:
+        import datetime
+        import torch.distributed as dist
+        if dev_kind != "cuda" or args.dry_run:
+            raise SystemExit("[거부] DDP(torchrun)는 GPU 학습 전용 — --dry_run·--device cpu 는 단일 프로세스로")
+        if args.diag:
+            raise SystemExit("[거부] --diag 는 단일 GPU 전용")
+        if args.accum % world:
+            raise SystemExit(f"[거부] DDP: --accum {args.accum}(전역) 이 GPU 수 {world} 로 나누어떨어지지 않는다")
+        accum_local = args.accum // world
+        torch.cuda.set_device(local_rank)
+        dist.init_process_group("nccl", timeout=datetime.timedelta(hours=2))  # 저장 중 다른 GPU 가 barrier 에서 기다리므로 넉넉히
+        if rank != 0:
+            sys.stdout = open(os.devnull, "w")    # 로그·출력은 rank 0 만(오류는 stderr 로 그대로)
+        print(f"[ddp] world {world}, GPU 당 batch {args.batch} × accum {accum_local} → 전역 유효 배치 {args.batch * args.accum} "
+              f"(단일 GPU --accum {args.accum} 과 같음)", flush=True)
     device = torch.device("cpu" if dev_kind == "cpu" else "cuda")
+    if ddp:  # 수정(2026-12-14): DDP
+        device = torch.device("cuda", local_rank)
     if args.dtype == "fp32":
         torch.backends.cuda.matmul.allow_tf32 = bool(args.tf32)
         torch.backends.cudnn.allow_tf32 = bool(args.tf32)
@@ -370,12 +455,14 @@ def main(argv=None):
     random.seed(args.seed); torch.manual_seed(args.seed)
     if device.type == "cuda":
         tot = torch.cuda.get_device_properties(0).total_memory / 2**30
-        torch.cuda.set_per_process_memory_fraction(min(1.0, args.max_vram_gb / tot), 0)
+        torch.cuda.set_per_process_memory_fraction(min(1.0, args.max_vram_gb / tot), local_rank)  # 수정(2026-12-14): DDP — 단일은 local_rank = 0(종전과 같음)
 
     out = Path(args.out) if os.path.isabs(args.out) else REPO / args.out
     resume_meta = None
     if not args.dry_run:  # 수정(2026-10-16): 2-fold 장면 분할 — dry run 은 출력 폴더를 만들지 않는다
         resume_meta = check_resume_state(args, out)  # 수정(2026-10-29): 저장·재개 안전 — 모델 적재 전에 거부
+        if ddp:  # 수정(2026-12-14): DDP — 모든 GPU 가 검사를 끝낸 뒤에 rank 0 이 쓰기 시작(검사가 새 파일을 보지 않게)
+            dist.barrier(device_ids=[local_rank])
         out.mkdir(parents=True, exist_ok=True)
     data_dir = resolve_data_dir(args.navsim_sft_dir or args.data_dir)  # 수정(2026-10-29): NAVSIM 교사 SFT
     toks, tok_src = load_special_tokens(args.special_tokens, data_dir)
@@ -404,7 +491,7 @@ def main(argv=None):
     if args.navsim_sft_dir is not None:  # 수정(2026-10-29): NAVSIM 교사 SFT
         check_navsim_base(args, base_chain)
     use_prev = (args.prev == "on") or (args.prev == "auto" and has_prev(recs))
-    if not args.dry_run:  # 수정(2026-10-16): 2-fold 장면 분할
+    if not args.dry_run and rank == 0:  # 수정(2026-10-16): 2-fold 장면 분할  # 수정(2026-12-14): DDP — 파일 쓰기는 rank 0 만
         json.dump(dict(scenes=sorted(hold), sha256=hold_hash, source=hold_path, n_train=len(tr), n_holdout=len(ho),
                        **({} if finfo is None else finfo)), open(out / "holdout_scenes.json", "w"), indent=1)
     print(f"[data] {data_dir} train {len(tr)} 표본 / hold-out {len(ho)} 표본({len(hold)} train 장면, sha256 {hold_hash[:12]}), "
@@ -440,11 +527,22 @@ def main(argv=None):
     if args.head_init:
         head.load_state_dict(torch.load(args.head_init, map_location="cpu", weights_only=True))
         print(f"[v4HS2] 머리 사전 학습 초기값 {args.head_init}", flush=True)
+        # 수정(2026-12-14): 사전 학습은 이전 프레임 가지 없이 하므로 g_prev=0 으로 온다 → tanh(0)=0 이면 ps_prev 기울기가 처음에 0 이라
+        #   가지가 거의 열리지 않았다. 공동 학습 시작 때 작은 값으로 연다(--g_prev_init, 0 이면 종전).
+        if args.g_prev_init:
+            with torch.no_grad():
+                for L in head.layers:
+                    L.ps_prev.load_state_dict(L.ps.state_dict())   # 수정(2026-12-14): 검토 — 사전 학습에서 기울기를 못 받은 무작위 ps_prev 대신 현재 프레임 표집기로 시작
+                    L.g_prev.fill_(args.g_prev_init)
+            print(f"[v4HS2] 이전 프레임 게이트 g_prev = {args.g_prev_init}", flush=True)
     elif not args.stage_from and not args.resume:
         print("[v4HS2] 경고: --head_init 없음 — 논문의 머리 사전 학습을 건너뜀", flush=True)
     if args.fold not in ("A", "B"):
         raise SystemExit("v4HS2 는 --fold A/B(고정 분모가 fold 별)")
     denoms = LB.load_denoms(args.fold, args.denoms_dir)
+    import loss_v4hs2 as L2  # 수정(2026-12-14): 동적 오차
+    dynw = L2.set_dyn_weight(args.dyn_weight == "on", args.dyn_s0, args.dyn_cap)
+    print(f"[v4HS2] 동적 오차: β={args.beta_nll}, 이동 물체 가중 {dynw}", flush=True)
     print(f"[v4HS2] 회귀 {M2.n_params(head) / 1e6:.2f}M, 조밀 {M2.n_params(tokhead) / 1e6:.2f}M, 층 {M2.LAYER}, λ={S2.LAMBDA}, λ_s={S2.LAMBDA_S}, "
           f"분모 {denoms}, β={args.beta_nll}, EMA {args.ema_decay}", flush=True)
     summ = trainable_summary(pm)
@@ -456,7 +554,8 @@ def main(argv=None):
     import uuid
     run_id = (resume_meta or {}).get("run_id") or uuid.uuid4().hex
     # 처리기·토크나이저·메타(병합/평가/캐시가 같은 설정 사용)
-    proc.save_pretrained(out / "processor")
+    if rank == 0:  # 수정(2026-12-14): DDP — 파일 쓰기는 rank 0 만(단일 = rank 0)
+        proc.save_pretrained(out / "processor")
     meta = dict(base=args.base, data_dir=str(data_dir), special_tokens=toks, special_tokens_src=tok_src,
                 n_base_vocab=n_base, new_ids=[new_ids[0], new_ids[-1]], vocab_after=len(tok),
                 pixels=args.pixels, rope=args.rope, system=args.system, dtype=args.dtype, use_prev=use_prev,  # 수정(2026-10-29): NAVSIM 교사 SFT(기본 = PIXELS)
@@ -470,9 +569,13 @@ def main(argv=None):
                       and not (k == "holdout_vis_cache" and v == "off")},  # 수정(2026-11-09): hold-out 시각 캐시 — off 면 메타 args 종전 그대로 #이전 if args.navsim_sft_dir is not None or k not in _NAVSIM_ARG_KEYS},
                 trainable=summ, **({} if args.navsim_sft_dir is None else dict(num_cams=args.num_cams, run_id=run_id)))
     meta["v4hs2"] = dict(layer=M2.LAYER, denoms=denoms, beta_nll=args.beta_nll, ema_decay=args.ema_decay, head_init=args.head_init,
-                         stage_from=args.stage_from, adam_beta2=args.adam_beta2, teacher_version="v4HS2")  # 수정(2026-12-14): 교사 v4HS2
+                         stage_from=args.stage_from, adam_beta2=args.adam_beta2, teacher_version="v4HS2",
+                         dyn_weight=dynw)  # 수정(2026-12-14): 교사 v4HS2  # 수정(2026-12-14): 동적 오차 — 가중 설정 기록
+    if ddp:  # 수정(2026-12-14): DDP — 메타에 GPU 수 기록(단일 GPU 메타는 종전 그대로)
+        meta["ddp"] = dict(world=world, accum_per_gpu=accum_local, global_accum=args.accum)
     from sft_common import save_meta as _sm
-    _sm(out / "teacher_meta.json", **meta)
+    if rank == 0:  # 수정(2026-12-14): DDP — 파일 쓰기는 rank 0 만
+        _sm(out / "teacher_meta.json", **meta)
 
     ds_tr = TeacherSFTDataset(tr, proc, args.system, args.drop_cmd_p, args.drop_ego_p, args.seed,
                               max_answer_tokens=args.max_answer_tokens, action_ids=action_ids, use_prev=use_prev,
@@ -490,6 +593,13 @@ def main(argv=None):
     mk_dl = lambda: DataLoader(ds_tr, batch_sampler=sampler, num_workers=args.workers, collate_fn=col,  # noqa: E731
                                pin_memory=(device.type == "cuda"), persistent_workers=False)
     dl_ho = DataLoader(ds_ho, batch_size=args.batch, shuffle=False, num_workers=args.workers, collate_fn=col)
+    if ddp:  # 수정(2026-12-14): DDP — 학습: 같은 표집기 순서를 GPU 별로 world 간격 분할(set_epoch·skip 은 안쪽 sampler 에), hold-out: 표본을 world 간격 분할 후 합 all-reduce
+        from torch.utils.data import Subset
+        shard = ShardedBatchSampler(sampler, rank, world)
+        mk_dl = lambda: DataLoader(ds_tr, batch_sampler=shard, num_workers=args.workers, collate_fn=col,  # noqa: E731
+                                   pin_memory=True, persistent_workers=False)
+        dl_ho = DataLoader(Subset(ds_ho, list(range(rank, len(ds_ho), world))), batch_size=args.batch, shuffle=False,
+                           num_workers=args.workers, collate_fn=col)
     vis_cache = None  # 수정(2026-11-09): hold-out 시각 캐시
     if args.holdout_vis_cache == "on":
         if ds_ho.n_images == 0:
@@ -502,7 +612,7 @@ def main(argv=None):
         t_ev = time.time()
         ema.swap()  # 수정(2026-12-14): 교사 v4HS2 — hold-out 은 평균 가중치로
         try:
-            r = evaluate_holdout(pm, dl_ho, device, args.rope, vis_cache)
+            r = evaluate_holdout(pm, dl_ho, device, args.rope, vis_cache, ddp=ddp)  # 수정(2026-12-14): DDP
         finally:
             ema.swap()
         if vis_cache is not None:
@@ -516,7 +626,8 @@ def main(argv=None):
     tok_p = [p for n, p in pm.named_parameters() if p.requires_grad and "trainable_tokens" in n]
     opt = torch.optim.AdamW([dict(params=lora_p, weight_decay=args.weight_decay, lr=args.lr),
                              dict(params=tok_p, weight_decay=0.0, lr=args.lr_tokens or args.lr),
-                             dict(params=list(head.parameters()), weight_decay=0.01, lr=args.lr),  # 수정(2026-12-03): v4H — 머리 그룹
+                             dict(params=[p for n, p in head.named_parameters() if not (n.endswith("g_prev") or n == "frame")], weight_decay=0.01, lr=args.lr),  # 수정(2026-12-03): v4H — 머리 그룹
+                             dict(params=[p for n, p in head.named_parameters() if n.endswith("g_prev") or n == "frame"], weight_decay=0.0, lr=args.lr),  # 수정(2026-12-14): 게이트·이전 프레임 표식은 감쇠 없음(0 으로 끌려가 가지가 닫히지 않게)
                              dict(params=list(tokhead.parameters()), weight_decay=0.01, lr=args.lr)],  # 수정(2026-12-03): 센서 감독 교사 v4HS — 토큰 센서 머리 그룹(머리와 같은 lr·wd)
                             betas=(0.9, args.adam_beta2), eps=1e-8)  # 수정(2026-12-14): 교사 v4HS2
     named_tr = [(n, p) for n, p in pm.named_parameters() if p.requires_grad and ("lora_" in n or "trainable_tokens" in n)]  # 수정(2026-12-14): 교사 v4HS2
@@ -531,6 +642,19 @@ def main(argv=None):
             if p.requires_grad:
                 p.data = p.data.float()
         print(f"[v4HS2] 앞 단계에서 이어 학습: {sf}", flush=True)
+    ddp_params = lora_p + tok_p + list(head.parameters()) + list(tokhead.parameters())  # 수정(2026-12-14): DDP — 기울기 동기화 대상(= 옵티마이저 전체)
+    if ddp:  # 수정(2026-12-14): DDP — 시작 가중치를 rank 0 것으로 맞춘다(DDP 생성 때의 broadcast 와 같음; 씨드가 같아 원래 같아야 한다 → 차이 기록)
+        if len({id(p) for p in ddp_params}) != len(ddp_params) or len(ddp_params) != sum(len(g["params"]) for g in opt.param_groups):
+            raise RuntimeError("DDP: 동기화 대상 파라미터와 옵티마이저 그룹이 다르다")
+        with torch.no_grad():
+            d_max = 0.0
+            for p in ddp_params:
+                q = p.detach().clone()
+                dist.broadcast(p.data, 0)
+                d_max = max(d_max, float((q - p.detach()).abs().max()))
+            dt_ = torch.tensor([d_max], device=device)
+            dist.all_reduce(dt_, op=dist.ReduceOp.MAX)
+        print(f"[ddp] 시작 학습 변수 {len(ddp_params)} 텐서 broadcast(rank 0 기준 최대 차이 {float(dt_):.3g})", flush=True)
     ema = S2B.EMA(named_tr, args.ema_decay)  # 수정(2026-12-14): 교사 v4HS2
     if args.stage_from and (Path(args.stage_from) / "ema.pt").exists():
         ema.load_state_dict(torch.load(Path(args.stage_from) / "ema.pt", map_location="cpu"))
@@ -553,6 +677,8 @@ def main(argv=None):
         print("[diag]", json.dumps(diag_base), flush=True)
         log_f0 = open(out / "train_log.jsonl", "a"); log_f0.write(json.dumps(dict(kind="diag_init", **diag_base)) + "\n"); log_f0.close()
 
+    if ddp and rank != 0:  # 수정(2026-12-14): DDP — LoRA dropout 난수만 GPU 별로 다르게(rank 0 는 단일 GPU 와 같은 흐름). 가중치 초기화는 이미 끝남
+        torch.manual_seed(args.seed + 1000 * rank)
     step, epoch, best = 0, 0, float("inf")
     start_batch = 0
     best_ev, repair_best = None, False  # 수정(2026-10-29): 2차 검토 — 현재 best 의 hold-out 기록(재개 시 best 폴더 대조·복구용)
@@ -574,7 +700,14 @@ def main(argv=None):
             raise SystemExit(f"[거부] 재개: 전체 step {st['total']} != 현재 설정 {total} — 같은 인자로 재개할 것")
         # 수정(2026-10-29): 2차 검토 — (i) RNG 복원(종전 상태엔 없음 → 그대로 적재). DataLoader 반복자를 재개 시점에 새로 만들므로
         #   중단 없는 실행과 비트 단위로 같지는 않다(LoRA dropout 등 torch RNG 흐름은 저장 시점 상태에서 이어짐).
-        if "rng" in st:
+        if ddp and "rng" in st:  # 수정(2026-12-14): DDP — GPU 별 RNG(같은 GPU 수로 저장된 rng_ranks 가 있으면 그것, 없으면 rank 0 만 rng 복원)
+            rr = st.get("rng_ranks")
+            r_ = rr[rank] if (rr is not None and len(rr) == world) else (st["rng"] if rank == 0 else None)
+            if r_ is not None:
+                random.setstate(r_["py"]); torch.set_rng_state(r_["torch"])
+                if r_.get("cuda") is not None:
+                    torch.cuda.set_rng_state_all(r_["cuda"])
+        elif "rng" in st:
             random.setstate(st["rng"]["py"]); torch.set_rng_state(st["rng"]["torch"])
             if device.type == "cuda" and st["rng"].get("cuda") is not None:
                 torch.cuda.set_rng_state_all(st["rng"]["cuda"])
@@ -611,6 +744,9 @@ def main(argv=None):
         #   쓴 뒤 rename(d→d.old)·rename(tmp→d)·rmtree(d.old) — 어느 순간 중단돼도 d 는 완전하거나 없다(train_qa_full.save_full 과 같은 방식).
         import shutil
         d, tmp, old = out / tag, out / f"{tag}.tmp", out / f"{tag}.old"
+        if ddp and rank != 0:  # 수정(2026-12-14): DDP — 저장은 rank 0 만(학습 변수·EMA·옵티마이저는 GPU 간 같다), 다른 GPU 는 저장이 끝날 때까지 대기
+            dist.barrier(device_ids=[local_rank])
+            return d
         if tmp.exists():
             shutil.rmtree(tmp)
         pm.save_pretrained(tmp)
@@ -628,11 +764,18 @@ def main(argv=None):
         tmp.rename(d)
         if old.exists():
             shutil.rmtree(old)
+        if ddp:  # 수정(2026-12-14): DDP
+            dist.barrier(device_ids=[local_rank])
         return d
 
     def tstate(ep, b_next):  # 수정(2026-10-29): 2차 검토 — 재개 상태(+total·run_id·best_ev·RNG)
         rng = dict(py=random.getstate(), torch=torch.get_rng_state(),
                    cuda=(torch.cuda.get_rng_state_all() if device.type == "cuda" else None))
+        if ddp:  # 수정(2026-12-14): DDP — GPU 별 RNG 도 저장(rng = rank 0 것, 단일 GPU 재개와 호환). batch_in_epoch 는 전역 배치 번호
+            rr = [None] * world
+            dist.all_gather_object(rr, rng)
+            return dict(opt=opt.state_dict(), sch=sch.state_dict(), step=step, epoch=ep, best=best, batch_in_epoch=b_next,
+                        total=total, run_id=run_id, best_ev=best_ev, rng=rng, rng_ranks=rr, world=world)
         return dict(opt=opt.state_dict(), sch=sch.state_dict(), step=step, epoch=ep, best=best, batch_in_epoch=b_next,
                     total=total, run_id=run_id, best_ev=best_ev, rng=rng)
 
@@ -640,7 +783,7 @@ def main(argv=None):
         print(f"[resume] best 복구: step {step} hold-out {best:.6f} 를 latest 가중치로 best 에 저장", flush=True)
         save("best", dict(holdout=best_ev))
 
-    log_f = open(out / "train_log.jsonl", "a")
+    log_f = open(out / "train_log.jsonl", "a") if rank == 0 else open(os.devnull, "w")  # 수정(2026-12-14): DDP — 로그는 rank 0 만
     if args.diag:  # 수정(2026-10-16): SFT 발산 원인 진단
         lora_mods = [m for n, m in pm.named_modules() if hasattr(m, "lora_A") and "default" in getattr(m, "lora_A", {})]
         lora_mod_names = [n.replace("base_model.model.model.layers.", "L") for n, m in pm.named_modules()
@@ -651,6 +794,7 @@ def main(argv=None):
     base = pm.get_base_model()
     base.visual.eval()
     t0, tok_seen, done, step0 = time.time(), 0, step >= total, step  # 수정(2026-10-29): 2차 검토 — 이미 total 이면 추가 step 없이 final
+    dyn_acc = {k: 0.0 for k in L2.DYN_KEYS}  # 수정(2026-12-14): 동적 오차 — 기록 구간 합
     if done:
         print(f"[resume] step {step} ≥ total {total} — 학습 없이 final·요약만 저장", flush=True)
     if device.type == "cuda":
@@ -663,26 +807,46 @@ def main(argv=None):
         micro_st = []  # 수정(2026-10-16): SFT 발산 원인 진단
         n_b = len(sampler)
         sampler.skip = start_batch          # 재개: 이미 끝낸 배치는 표집 단계에서 제외(영상 로드 없이)
-        for bi, batch in enumerate(dl, start=start_batch):
-            b = {k: (v.to(device, non_blocking=True) if hasattr(v, "to") else v) for k, v in batch.items()}
-            if args.diag:
-                raise SystemExit("v4H 는 --diag 미지원")  # 수정(2026-12-03): v4H
-            loss, nt, st = S2B.joint_loss_v4hs2b(pm, head, tokhead, b, denoms, args.rope, beta=args.beta_nll)  # 수정(2026-12-14): 교사 v4HS2
-            if args.diag:
-                micro_st.append(dict(st, loss=loss.item()))
-            if not torch.isfinite(loss):
-                raise FloatingPointError(f"비유한 손실 step {step} batch {bi} tokens {batch['tokens']} — 원인 진단 필요(건너뛰지 않음)")
-            (loss / args.accum).backward()
-            tok_seen += int(b["attention_mask"].sum())
-            micro += 1
-            last = (bi + 1 == n_b)
-            if micro % args.accum and not last:
-                continue
-            if micro % args.accum:            # 에폭 끝 잔여 마이크로배치: 버리지 않고 accum 비율을 보정해 한 step
-                for p_ in lora_p + tok_p + list(head.parameters()) + list(tokhead.parameters()):  # 수정(2026-12-03): 센서 감독 교사 v4HS — 토큰 머리도 같은 보정
-                    if p_.grad is not None:
-                        p_.grad.mul_(args.accum / (micro % args.accum))
-            micro = 0
+        if ddp:  # 수정(2026-12-14): DDP — (전역 배치 번호, 배치). 에폭 끝 잔여 묶음에 이 GPU 몫이 없으면 빈 항목(None)으로 기울기 평균·step 만 함께 한다
+            import itertools
+            gs = (n_b - 1) // args.accum * args.accum          # 마지막 묶음 시작(전역)
+            pad = [(n_b - 1, None)] if (gs >= start_batch and gs + rank >= n_b) else []
+            it = itertools.chain(((start_batch + rank + world * j, x) for j, x in enumerate(dl)), pad)
+        else:
+            it = enumerate(dl, start=start_batch)
+        for bi, batch in it:
+            if batch is not None:  # 수정(2026-12-14): DDP — None 은 DDP 의 빈 몫뿐(단일 GPU 는 항상 이 블록, 내용은 종전 그대로)
+                b = {k: (v.to(device, non_blocking=True) if hasattr(v, "to") else v) for k, v in batch.items()}
+                if args.diag:
+                    raise SystemExit("v4H 는 --diag 미지원")  # 수정(2026-12-03): v4H
+                loss, nt, st = S2B.joint_loss_v4hs2b(pm, head, tokhead, b, denoms, args.rope, beta=args.beta_nll)  # 수정(2026-12-14): 교사 v4HS2
+                for k_, v_ in st.pop("h__dyn").items():  # 수정(2026-12-14): 동적 오차 — 10 step 기록에서 빼고 구간 합으로
+                    dyn_acc[k_] += v_
+                if args.diag:
+                    micro_st.append(dict(st, loss=loss.item()))
+                if not torch.isfinite(loss):
+                    raise FloatingPointError(f"비유한 손실 step {step} batch {bi} tokens {batch['tokens']} — 원인 진단 필요(건너뛰지 않음)")
+                (loss / (accum_local if ddp else args.accum)).backward()  # 수정(2026-12-14): DDP — GPU 당 accum 으로 나눔 → 평균 all-reduce 후 단일 GPU 의 1/accum 과 같음
+                tok_seen += int(b["attention_mask"].sum())
+                micro += 1
+            if ddp:  # 수정(2026-12-14): DDP — 전역 묶음 [g0, g_end) 의 이 GPU 마지막 배치에서 기울기 평균. 잔여 묶음 보정 = 단일 GPU 와 같은 accum / (묶음 배치 수)
+                g0 = bi // args.accum * args.accum
+                g_end = min(g0 + args.accum, n_b)
+                if bi + world < g_end:
+                    continue
+                ddp_allreduce_grads(ddp_params, world, scale=args.accum / (g_end - g0))
+                micro = 0
+                b_next = g_end
+            else:
+                last = (bi + 1 == n_b)
+                if micro % args.accum and not last:
+                    continue
+                if micro % args.accum:            # 에폭 끝 잔여 마이크로배치: 버리지 않고 accum 비율을 보정해 한 step
+                    for p_ in lora_p + tok_p + list(head.parameters()) + list(tokhead.parameters()):  # 수정(2026-12-03): 센서 감독 교사 v4HS — 토큰 머리도 같은 보정
+                        if p_.grad is not None:
+                            p_.grad.mul_(args.accum / (micro % args.accum))
+                micro = 0
+                b_next = bi + 1  # 수정(2026-12-14): DDP — 재개 위치(종전 bi + 1 과 같음)
             if args.diag:  # 수정(2026-10-16): SFT 발산 원인 진단 — clip 전 그룹별 기울기·step 전 값
                 dg = diag_grads(lora_named, tok_p, tok, n_base)
                 prev_lora = [p.detach().clone() for p in lora_p]; prev_tok = tok_p[0].detach().clone()
@@ -722,7 +886,7 @@ def main(argv=None):
                            micro=micro_st)
                 print(json.dumps(rec), flush=True); log_f.write(json.dumps(rec) + "\n"); log_f.flush()
                 micro_st = []
-            if step % args.log_every == 0 or step == 1:  # 수정(2026-10-16): SFT 발산 원인 진단
+            if (step % args.log_every == 0 or step == 1) and rank == 0:  # 수정(2026-10-16): SFT 발산 원인 진단  # 수정(2026-12-14): DDP — rank 0 만(단일 = rank 0)
                 el = time.time() - t0
                 mem = torch.cuda.max_memory_allocated() / 2**30 if device.type == "cuda" else 0.0
                 rec = dict(step=step, epoch=epoch, loss=loss.item(), ce=st["ce"], tok_acc=st["acc"],
@@ -731,6 +895,15 @@ def main(argv=None):
                            s_per_step=el / max(step - step0, 1), tok_per_s=tok_seen / el,
                            peak_gb=round(mem, 2), eta_h=(total - step) * el / max(step - step0, 1) / 3600)
                 print(json.dumps(rec), flush=True); log_f.write(json.dumps(rec) + "\n"); log_f.flush()
+            if args.dyn_log_every and step % args.dyn_log_every == 0:  # 수정(2026-12-14): 동적 오차 — 모든 rank 가 같은 step 에서 들어온다
+                tv = torch.tensor([dyn_acc[k_] for k_ in L2.DYN_KEYS], dtype=torch.float64, device=device)
+                if ddp:
+                    import torch.distributed as dist
+                    dist.all_reduce(tv)
+                if rank == 0:
+                    rec = dict(step=step, epoch=epoch, kind="dyn", **L2.dyn_summary(dict(zip(L2.DYN_KEYS, tv.tolist()))))
+                    print(json.dumps(rec), flush=True); log_f.write(json.dumps(rec) + "\n"); log_f.flush()
+                dyn_acc = {k_: 0.0 for k_ in L2.DYN_KEYS}
             best_now = False  # 수정(2026-10-29): 2차 검토 — best 가 바뀐 step 은 latest 도 저장하고, 순서는 latest → best
             if step % args.holdout_every == 0 or step == total:
                 ev = eval_ho()  # 수정(2026-11-09): hold-out 시각 캐시 #이전 evaluate_holdout(pm, dl_ho, device, args.rope)
@@ -739,7 +912,7 @@ def main(argv=None):
                 if ev["loss"] < best:
                     best, best_ev, best_now = ev["loss"], ev, True
             if step % args.save_every == 0 or step == total or best_now:
-                save("latest", trainer_state=tstate(epoch, bi + 1))  # 수정(2026-10-29): 저장·재개 안전 — tmp 안에서 함께 저장
+                save("latest", trainer_state=tstate(epoch, b_next))  # 수정(2026-10-29): 저장·재개 안전 — tmp 안에서 함께 저장  # 수정(2026-12-14): DDP — 전역 배치 번호(단일 = bi + 1)
             if best_now:
                 save("best", dict(holdout=ev))
             if step >= total or (args.stop_at_step and step >= args.stop_at_step):  # 수정(2026-10-16): SFT 발산 원인 진단
@@ -761,8 +934,14 @@ def main(argv=None):
     el = time.time() - t0
     summary = dict(steps=step, wall_s=el, s_per_step=el / max(step - step0, 1), tok_per_s=tok_seen / el, best_holdout_loss=best,
                    peak_gb=(torch.cuda.max_memory_allocated() / 2**30 if device.type == "cuda" else None))
-    json.dump(summary, open(out / "train_summary.json", "w"), indent=1)
+    if ddp:  # 수정(2026-12-14): DDP — tok_per_s 는 rank 0 GPU 하나 기준
+        summary.update(world=world, tok_per_s_note="rank 0 GPU 기준(전체 ≈ × world)")
+    if rank == 0:  # 수정(2026-12-14): DDP
+        json.dump(summary, open(out / "train_summary.json", "w"), indent=1)
     print("[done]", json.dumps(summary), flush=True)
+    if ddp:  # 수정(2026-12-14): DDP
+        dist.barrier(device_ids=[local_rank])
+        dist.destroy_process_group()
 
 
 if __name__ == "__main__":

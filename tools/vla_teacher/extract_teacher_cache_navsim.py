@@ -43,6 +43,51 @@ import navsim_teacher_common as NTC  # noqa: E402
 from sft_common import (REPO, build_messages, build_user_text, file_sha256, load_fold_split, load_images, load_meta,  # noqa: E402
                         lm_forward, make_processor, require_gpu_env, system_text, exact_fp32_attention, verify_teacher_chain)
 
+# 수정(2026-12-14): fold A QA 단계 best/qa_meta.json 이 비공개 HF 에도 없다(사용자·조정자 확인 12-14). 그 경우에만 명시 스위치
+#   TEACHER_QA_META_SUBSTITUTE_<A|B>=<qa_meta.json 경로>(옛 서버 vla_teacher 묶음의 QA 폴더 최상위 qa_meta.json)로 출처를 대신 검사한다.
+#   원본 파일이 있거나 스위치가 없으면 sft_common.verify_teacher_chain 그대로(동작 변화 없음). 대신 검사는 아래 _verify_with_substitute 참고 —
+#   기록 해시(base_chain.qa_meta_sha256)는 비교할 수 없으므로 대신 파일의 stage·fold·분할 해시·QA base 가 병합 교사 meta 의 base_chain 기록과
+#   모두 같고, 병합 출처(merged_from·adapter_step) 가 있음을 단언하고, 대신 쓴 사실(경로·해시·기록 해시)을 캐시 _meta.json 의 chain 에 남긴다.
+_verify_teacher_chain_orig = verify_teacher_chain
+
+
+def _verify_with_substitute(meta, fold, fold_file, sub):
+    from sft_common import BASE_QWEN, QA_STAGES
+    d, _ = load_fold_split(fold_file)
+    fi = meta.get("fold") or {}
+    if fi.get("fold") != fold or fi.get("fold_sha256") != d["sha256"]:
+        raise SystemExit(f"[거부] 교사 meta fold={fi.get('fold')}·분할 해시가 이번 fold {fold}·현재 분할과 다르다")
+    rec = meta.get("base_chain") or {}
+    # 수정(2026-12-14): 독립 검토 — 대신 파일을 해시로 고정(TEACHER_QA_META_SUBSTITUTE_<T>_SHA256 필수, 다르면 거부)
+    want = os.environ.get(f"TEACHER_QA_META_SUBSTITUTE_{fold}_SHA256")
+    if not want or file_sha256(sub) != want:
+        raise SystemExit(f"[거부] 대신 qa_meta {sub}: sha256 {file_sha256(sub)} != 고정값 {want} (TEACHER_QA_META_SUBSTITUTE_{fold}_SHA256)")
+    m = json.load(open(sub))
+    sha = m.get("fold_sha256", m.get("fold_split_sha256"))
+    got = dict(kind="qa_full", path=os.path.realpath(meta["base"]), stage=m.get("stage"), fold=m.get("fold"), fold_sha256=sha,
+               qa_base=os.path.realpath(m.get("base") or ""))
+    if m.get("stage") not in QA_STAGES or m.get("fold") != fold or sha != d["sha256"] or got["qa_base"] != os.path.realpath(BASE_QWEN):
+        raise SystemExit(f"[거부] 대신 qa_meta {sub}: stage/fold/분할 해시/base 불일치")
+    for k in ("kind", "path", "stage", "fold", "fold_sha256", "qa_base"):
+        if rec.get(k) != got[k]:
+            raise SystemExit(f"[거부] 대신 qa_meta {sub}: base_chain.{k} 기록 {rec.get(k)} != {got[k]}")
+    if meta.get("grpo") is not None or not meta.get("merged_from") or meta.get("adapter_step") is None:
+        raise SystemExit("[거부] 대신 검사는 병합 SFT 교사(merged_from·adapter_step 있음, GRPO 없음)만 허용")
+    qa = dict(kind="qa_full", path=got["path"], qa_meta_sha256=rec["qa_meta_sha256"], stage=got["stage"], fold=fold, fold_sha256=sha,
+              qa_base=got["qa_base"], qa_meta_file=os.path.realpath(sub),
+              qa_meta_substitute=dict(path=os.path.realpath(sub), sha256=file_sha256(sub), recorded_sha256=rec["qa_meta_sha256"],
+                                      reason="QA best/qa_meta.json 원본 없음(비공개 HF 에도 없음) — 2026-12-14 대신 검사"))
+    print(f"[chain][대신 검사] fold {fold}: {sub} (sha {qa['qa_meta_substitute']['sha256'][:12]}, 기록 {rec['qa_meta_sha256'][:12]})", flush=True)
+    return dict(fold=fold, fold_sha256=d["sha256"], qa=qa, sft=dict(fold=fi["fold"], fold_sha256=fi["fold_sha256"]), grpo=None)
+
+
+def verify_teacher_chain(meta, fold, fold_file=NS.NAVSIM_FOLD_FILE if hasattr(NS, "NAVSIM_FOLD_FILE") else None):   # 수정(2026-12-14)
+    sub = os.environ.get(f"TEACHER_QA_META_SUBSTITUTE_{fold}")
+    if (Path(meta["base"]) / "qa_meta.json").exists() or not sub:
+        return _verify_teacher_chain_orig(meta, fold, fold_file) if fold_file is not None else _verify_teacher_chain_orig(meta, fold)
+    return _verify_with_substitute(meta, fold, fold_file, sub)
+
+
 TAG = "수정(2026-10-29): NAVSIM 교사 캐시"
 PROMPT_MODE = X.PROMPT_MODE          # "B" — 프롬프트(=context)에 자차 상태 줄 포함(학생 config teacher_meta_expect)
 OUT_ROOT = "/home1/irteam/data-vol1/src/HiP-AD/data/navsim/laq_cache"   # 학생 config teacher_cache_root(data/navsim/laq_cache)
@@ -121,7 +166,7 @@ def check_unseen(meta, chain, d, teacher, items):
     logs = {r["log_name"] for _, r in items}
     if logs & mine:
         raise SystemExit(f"[거부] 교사 {teacher} 배정 로그 {len(logs & mine)} 개가 train.{teacher}(교사 학습 반쪽)에 있다")
-    qm = json.load(open(Path(chain["qa"]["path"]) / "qa_meta.json"))
+    qm = json.load(open(chain["qa"].get("qa_meta_file") or (Path(chain["qa"]["path"]) / "qa_meta.json")))   # 수정(2026-12-14): 대신 검사 파일
     ss = qm["scene_sets"]
     qa_tr = set(ss["train_scenes"]) | set(ss.get("holdout_scenes", []))
     if not qa_tr <= mine or qa_tr & logs:
@@ -220,6 +265,10 @@ def main():
     ap.add_argument("--verify", action="store_true")
     ap.add_argument("--deep", action="store_true", help="--verify: 모든 파일을 실제로 읽어 모양·유한성 검사")
     ap.add_argument("--infos", action="store_true", help="--verify: 학생 info pkl(navtrain·navtest)의 모든 프레임 token 이 캐시와 같은 집합인지")
+    # 수정(2026-12-14): 평가 전용 캐시 — navtest(val.A·val.B) 프레임만 추출·검사(학습 프레임 navtrain 은 이번 평가에 필요 없음).
+    #   배정·누설·출처 검사는 전 표본으로 먼저 한 뒤 목록만 줄인다. --verify 에서도 같은 분할만 기대 집합으로 본다.
+    ap.add_argument("--split_only", choices=["train", "val"], default=None,
+                    help="수정(2026-12-14): 이 분할(part 접두사)의 프레임만 — 평가 캐시는 val(navtest)")
     a = ap.parse_args()
     os.environ.setdefault("OPENBLAS_CORETYPE", "SkylakeX")
     root = out_root_checked(a.out_root)
@@ -250,6 +299,11 @@ def run(a, root):
     unseen = check_unseen(meta, chain, fdoc, a.teacher, items)
     print(f"[assign] teacher_{a.teacher}: {len(items)} 표본, 미학습 검사 {unseen}, part 통계 "
           f"{ {k: v for k, v in stats.items() if not k.endswith('_rows')} }", flush=True)
+    n_assigned_all = len(items)   # 수정(2026-12-14): 독립 검토 — split_only 전 전체 배정 수도 _meta 에 기록
+    so = getattr(a, "split_only", None)   # 수정(2026-12-14): navhard 래퍼 등 이 인자가 없는 호출은 그대로
+    if so:
+        items = [(p, r) for p, r in items if p.startswith(so + ".")]
+        print(f"[split_only] {so}: {len(items)} 표본만 추출(검사는 전 배정으로 끝냄)", flush=True)
     n_assigned = len(items)
     items = items[a.shard::a.num_shards]
     if a.max_samples:
@@ -300,6 +354,7 @@ def run(a, root):
         checkpoint=str(Path(a.model).resolve()), checkpoint_sha=X.checkpoint_sha(a.model),
         teacher_meta_sha256=file_sha256(Path(a.model) / "teacher_meta.json"),
         fold=a.teacher, assign="fold", n_assigned=n_assigned,
+        split_only=getattr(a, "split_only", None), n_assigned_all=n_assigned_all,   # 수정(2026-12-14): 독립 검토
         generate=fdoc["assignment"][f"teacher_{a.teacher}"]["generate"], fold_file=str(fold_path), fold_sha256=fdoc["sha256"],
         gt_dir=str(Path(a.gt_dir).resolve()), sources=src, unseen_check=unseen,
         system_sha256=X.sha_text(sys0), instruction_sha256=[X.sha_text(s) for s in instr_set],
@@ -474,6 +529,9 @@ def info_tokens(path):
 def verify(a, root):
     """두 교사 배정 합(navtrain+navtest GT 전 프레임)이 7 폴더·색인에 정확히 한 번씩 있는지. 반환 종료 코드."""
     assign, _, _, _, stats = scan_assignment(a.gt_dir, a.fold_file)
+    so = getattr(a, "split_only", None)   # 수정(2026-12-14): 평가 전용 캐시(navtest 만) 검사
+    if so:
+        assign = {t: v for t, v in assign.items() if v[1].startswith(so + ".")}
     exp = {t: v[0] for t, v in assign.items() if a.teacher is None or v[0] == a.teacher}
     if a.max_samples:   # 스모크 전용: 교사별 배정 목록(GT 파일 순서) → [shard::num_shards][:max_samples] — run 과 같은 부분집합
         exp = {}
@@ -485,6 +543,8 @@ def verify(a, root):
     problems, metas = {}, {}
     if a.infos:   # 학생이 실제로 읽는 프레임 = info pkl 의 모든 token
         for split, p in INFOS.items():
+            if so and split != so:   # 수정(2026-12-14): 평가 전용 캐시는 그 분할 info 만 대조
+                continue
             it = info_tokens(p)
             want = {t for t, v in assign.items() if v[1].startswith(split + ".")}
             if it != want:

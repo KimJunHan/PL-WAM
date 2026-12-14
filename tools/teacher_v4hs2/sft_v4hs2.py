@@ -74,7 +74,10 @@ def geometry(rec, split):
     cur = meta[rec["token"]]
     pt = prev_token(rec, split)
     pc = TG.prev_calib(meta[pt], cur)
-    return dict(P=M.proj_mats(cur["calib"]), P_prev=M.proj_mats(pc), rays_prev=H.cam_rays(pc), prev_token=pt)
+    dt = (cur["ts"] - meta[pt]["ts"]) / 1e6   # 수정(2026-12-14): 실제 과거 간격(초; 보통 0.8–1.25, 장면 두 번째 표본 0.39–0.75, 첫 표본 = 0) — 이전 프레임 표집점 이동용
+    if not (0.0 <= dt <= 2.0):
+        raise ValueError(f"{rec['token']}: 이전 프레임 간격 {dt:.3f} s 가 범위 밖")
+    return dict(P=M.proj_mats(cur["calib"]), P_prev=M.proj_mats(pc), rays_prev=H.cam_rays(pc), prev_token=pt, dt_prev=np.float32(dt))
 
 
 class V4HS2Dataset(SH.V4HDataset):
@@ -85,6 +88,7 @@ class V4HS2Dataset(SH.V4HDataset):
         g = geometry(rec, self.split)
         item["P"] = torch.from_numpy(g["P"]); item["P_prev"] = torch.from_numpy(g["P_prev"])
         item["rays_prev"] = torch.from_numpy(g["rays_prev"])
+        item["dt_prev"] = torch.tensor(g["dt_prev"])  # 수정(2026-12-14)
         if self.split != "train":
             return item
         t = targets(); mm = t["mm"]
@@ -104,7 +108,7 @@ class V4HS2Dataset(SH.V4HDataset):
 def collate_v4hs2(items, pad_id):
     import torch
     out = SH.collate_v4h(items, pad_id)
-    for k in ("P", "P_prev", "rays_prev"):
+    for k in ("P", "P_prev", "rays_prev", "dt_prev"):  # 수정(2026-12-14): dt_prev
         out[k] = torch.stack([x[k] for x in items], 0)
     if "tok_tgt" in items[0]:
         for k in ("tok_tgt", "tok_tgt_prev"):
@@ -163,7 +167,7 @@ def joint_loss_v4hs2(model, head, dense, batch, loss_fn=None, rope="mrope", lam=
     img_id = S.base_of(model).config.image_token_id
     cur, prev = M.frame_feats(out.hidden_states[LAYER], batch["input_ids"], img_id)
     dev = cur.device
-    outs = head(cur, batch["P"].to(dev), prev, batch["P_prev"].to(dev))
+    outs = head(cur, batch["P"].to(dev), prev, batch["P_prev"].to(dev), batch["dt_prev"].to(dev))  # 수정(2026-12-14): 이전 프레임 표집점 v̂·dt 이동
     gts = [H.gt_to_device(g, dev) for g in batch["head_gt"]]
     objs = [{k: torch.as_tensor(v, device=dev, dtype=torch.float32) for k, v in o.items()} for o in batch["obj_tgt"]]
     loss_head, parts, sens_obj = loss_fn(outs, gts, objs)

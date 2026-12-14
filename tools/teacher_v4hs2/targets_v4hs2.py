@@ -9,7 +9,7 @@ v4HS 대비 바뀐 점
   * 그래서 LiDAR 와 DA 를 따로 저장: tok_train_{hist,dmin,dmed}(LiDAR), tok_train_{da_dmin,da_dmed}, tok_train_src(비트 0 = LiDAR, 비트 1 = DA), tok_train_vr(레이더).
   * 이전 프레임(t−1.0 s)도 감독한다(결함 5). nuScenes 키프레임은 2 Hz 이므로 t−1.0 s 프레임은 같은 장면 두 키프레임 앞 표본이고 그 표본도
     학습 분할 행이다 → 따로 만들지 않고 행 색인으로 찾는다(frame_meta 의 front_path; sft_v4hs2 가 레코드 cams_past 경로로 행을 찾는다).
-  * frame_meta_{train,val}.pkl: {token: dict(front_path, l2g=(R,t), calib)} — 회귀 머리 투영 표집 보정값과 이전 프레임의 자차 운동 보정(prev_calib).
+  * frame_meta_{train,val}.pkl: {token: dict(front_path, l2g=(R,t), calib, scene, ts)} — 회귀 머리 투영 표집 보정값과 이전 프레임의 자차 운동 보정(prev_calib).
   * --denoms: fold 학습 표본(sft_common.fold_select)당 평균 정답 수 N̄·N̄_L·N̄_R → denoms_fold{A,B}.json(loss_v4hs2b.load_denoms).
 레이더 토큰 정답과 물체 정답 규칙은 v4HS 와 같다(키프레임 + 0.25 s 과거 스윕, 0.25/0.75/1.25 m 기둥; r^L = 상자 안 비지면 LiDAR 점 ≥ 3 의
 조감도 거리 5 백분위, v^R = 상자(여유 0.5 m) 안 레이더 시선 속도 중앙값).
@@ -139,7 +139,7 @@ def frame_meta(split):
                      np.asarray(info["cams"][c]["sensor2lidar_translation"], np.float32),
                      np.asarray(info["cams"][c]["cam_intrinsic"], np.float32)) for c in CAMS}
         out[info["token"]] = dict(front_path=info["cams"]["CAM_FRONT"]["data_path"], l2g=(R.astype(np.float64), t.astype(np.float64)),
-                                  calib=calib, scene=info["scene_token"])
+                                  calib=calib, scene=info["scene_token"], ts=int(info["timestamp"]))  # 수정(2026-12-14): 실제 과거 간격 dt 용 시각(µs)
     return out
 
 

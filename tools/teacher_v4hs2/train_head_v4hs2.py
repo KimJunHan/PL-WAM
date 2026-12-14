@@ -89,6 +89,12 @@ def main():
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--max_samples", type=int, default=0, help="스모크 전용")
+    # 수정(2026-12-14): 동적 오차 — β-NLL β(논문 0.5 → 1.0: 거리·속도 Laplace NLL 의 평균 기울기가 b 에 무관한 L1 과 같아져
+    #   불확실성(b)이 큰 이동 물체가 덜 배우지 않는다; b 의 최적점 b = E|오차| 는 그대로)와 이동 물체 속력 가중(loss_v4hs2.DYN).
+    ap.add_argument("--beta_nll", type=float, default=1.0, help="수정(2026-12-14): 동적 오차 — 0.5 = 논문 첫 설정")
+    ap.add_argument("--dyn_weight", choices=["on", "off"], default="on", help="수정(2026-12-14): 동적 오차 — 이동 물체 속력 가중")
+    ap.add_argument("--dyn_s0", type=float, default=2.0)
+    ap.add_argument("--dyn_cap", type=float, default=2.0)
     a = ap.parse_args()
     import torch
     import sft_common as S
@@ -114,7 +120,9 @@ def main():
     teachers = {k: sum(idx[t] == k for t in tr) for k in ("A", "B")}
     print(f"[v4HS2 head] fold {a.fold} 학습 {len(tr)} 보류 {len(ho)} | 캐시 교사 {teachers}", flush=True)
     denoms = LB.load_denoms(a.fold, a.tgt_dir)
-    lossf = (lambda o, g, ob: LB.set_loss_pretrain(o, g, ob, denoms)) if a.loss == "b" else \
+    dynw = L2.set_dyn_weight(a.dyn_weight == "on" and a.loss == "b", a.dyn_s0, a.dyn_cap)   # 수정(2026-12-14): 동적 오차
+    print(f"[v4HS2 head] β={a.beta_nll if a.loss == 'b' else 0.0} 이동 물체 가중 {dynw}", flush=True)
+    lossf = (lambda o, g, ob: LB.set_loss_pretrain(o, g, ob, denoms, beta=a.beta_nll)) if a.loss == "b" else \
         (lambda o, g, ob: (lambda r: (r[0] + L2.obj_total(r[2]), r[1], r[2]))(L2.set_loss_v4hs2(o, g, ob)))
     head = M.RegHead3D2(seed=a.seed).to(dev).float()
     opt = torch.optim.AdamW(head.parameters(), lr=a.lr, weight_decay=a.wd)
@@ -124,7 +132,7 @@ def main():
                     num_workers=a.workers, collate_fn=collate, persistent_workers=a.workers > 0)
     dl_h = DataLoader(CacheDS(ho, a.cache, head_gt, obj, meta), batch_size=a.batch, num_workers=a.workers, collate_fn=collate)
     os.makedirs(a.out, exist_ok=True)
-    json.dump(dict(vars(a), denoms=denoms, n_train=len(tr), n_holdout=len(ho), cache_teachers=teachers, n_params=M.n_params(head)),
+    json.dump(dict(vars(a), denoms=denoms, dyn_weight_cfg=dynw, n_train=len(tr), n_holdout=len(ho), cache_teachers=teachers, n_params=M.n_params(head)),
               open(os.path.join(a.out, "config.json"), "w"), indent=1)
     log = open(os.path.join(a.out, "log.jsonl"), "a")
 
@@ -137,10 +145,13 @@ def main():
     @torch.no_grad()
     def evaluate():
         head.eval(); s, n = 0.0, 0
+        dacc = {k: 0.0 for k in L2.DYN_KEYS}   # 수정(2026-12-14): 동적 오차 — 보류 집합 정지/이동/빠름 오차
         for b in dl_h:
-            loss, _, _ = run(b); s += float(loss) * len(b["gt"]); n += len(b["gt"])
+            loss, parts, _ = run(b); s += float(loss) * len(b["gt"]); n += len(b["gt"])
+            for k in dacc:
+                dacc[k] += parts["_dyn"][k]
         head.train()
-        return s / max(n, 1)
+        return s / max(n, 1), L2.dyn_summary(dacc)
 
     best, step, t0 = math.inf, 0, time.time()
     head.train()
@@ -152,19 +163,21 @@ def main():
             opt.zero_grad(set_to_none=True); loss.backward()
             gn = torch.nn.utils.clip_grad_norm_(head.parameters(), a.clip)
             opt.step(); sch.step(); step += 1
+            dyn_b = parts.pop("_dyn")   # 수정(2026-12-14): 동적 오차 — 묶음 기록(평균)
             if step % 50 == 0:
                 rec = dict(step=step, loss=float(loss), gnorm=float(gn), lr=sch.get_last_lr()[0], **parts,
+                           dyn={k: (round(v, 3) if isinstance(v, float) else v) for k, v in L2.dyn_summary(dyn_b).items()},
                            **{k: float(v) for k, v in sens.items()}, s_per_step=(time.time() - t0) / step)
                 log.write(json.dumps(rec) + "\n"); log.flush()
                 print(json.dumps({k: (round(v, 4) if isinstance(v, float) else v) for k, v in rec.items()}), flush=True)
             if step % a.eval_every == 0 or step == a.steps:
-                ev = evaluate()
-                log.write(json.dumps(dict(step=step, holdout=ev)) + "\n"); log.flush()
-                print(f"[holdout] step {step} {ev:.4f} (best {best:.4f})", flush=True)
+                ev, ev_dyn = evaluate()   # 수정(2026-12-14): 동적 오차 — 선택은 종전대로 보류 손실, 동적 오차는 기록
+                log.write(json.dumps(dict(step=step, holdout=ev, holdout_dyn=ev_dyn)) + "\n"); log.flush()
+                print(f"[holdout] step {step} {ev:.4f} (best {best:.4f}) dyn {json.dumps(ev_dyn)}", flush=True)
                 if ev < best:
                     best = ev
                     torch.save(head.state_dict(), os.path.join(a.out, "best.pt.tmp")); os.replace(os.path.join(a.out, "best.pt.tmp"), os.path.join(a.out, "best.pt"))
-                    json.dump(dict(step=step, holdout=ev), open(os.path.join(a.out, "best.json"), "w"))
+                    json.dump(dict(step=step, holdout=ev, holdout_dyn=ev_dyn), open(os.path.join(a.out, "best.json"), "w"))
             if step >= a.steps:
                 break
     torch.save(head.state_dict(), os.path.join(a.out, "final.pt"))

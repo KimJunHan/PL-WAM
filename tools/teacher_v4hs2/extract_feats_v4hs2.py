@@ -55,10 +55,12 @@ def main():
         if any(old.get(k) != meta[k] for k in ("layer", "teacher_version", "fold", "model")):
             raise SystemExit(f"[거부] {mp} 가 다른 설정으로 이미 있다: {old}")
     else:
-        json.dump(meta, open(mp, "w"), indent=1, ensure_ascii=False)
+        # 수정(2026-12-14): 검토 — 여러 조각이 동시에 쓰다 다른 조각이 반쯤 쓴 파일을 읽고 죽었다(JSONDecodeError) → 원자적 쓰기
+        tmpm = mp.with_suffix(f".{os.getpid()}.tmp"); json.dump(meta, open(tmpm, "w"), indent=1, ensure_ascii=False); os.replace(tmpm, mp)
     proc = AutoProcessor.from_pretrained(a.model_fp32, min_pixels=SV.PIXELS, max_pixels=SV.PIXELS)
     tok = proc.tokenizer
     IMG = tok.convert_tokens_to_ids("<|image_pad|>")
+    torch.backends.cuda.matmul.allow_tf32 = False; torch.backends.cudnn.allow_tf32 = False  # 수정(2026-12-14): 순수 fp32 — 공동 SFT(train_sft_v4hs2b:366-367, --tf32 없음)와 같게 cudnn TF32 도 끔
     fm = Qwen2VLForConditionalGeneration.from_pretrained(a.model_fp32, torch_dtype=torch.float32, attn_implementation="sdpa")
     fm.model.layers = fm.model.layers[:M.LAYER]
     fm.lm_head = None
@@ -73,6 +75,7 @@ def main():
         n_img = 6 * (len(r["cams_past"]) + 1)
         text = proc.apply_chat_template(S.build_messages(sys0, S.build_user_text(r), n_img), tokenize=False, add_generation_prompt=True)
         enc = {k: v.to(dev) for k, v in proc(text=[text], images=SV.load_images_v4(r), return_tensors="pt").items()}
+        # 확인(2026-12-14): MATH 유지 — 공동 SFT 도 --sdpa math 기본(2026-10-16 진단: fp32 memory-efficient SDPA 부정확 → 발산). 같은 커널이어야 한다.
         with torch.no_grad(), sdpa_kernel([SDPBackend.MATH]):
             S.lm_forward(fm, enc, "mrope")
             cur, _ = M.frame_feats(cap["h"], enc["input_ids"], IMG)
