@@ -1,0 +1,11 @@
+# 수정(2026-12-14): 새 서버(kimjunhan-ws2-0) — HUGSIM 원본 configs/sim/nuscenes_base.yaml 의 경로만 바꾼 사본(옛 서버용 nuscenes_base_local.yaml 은 참고용으로 둔다)
+realcar_path: /home1/irteam/data-vol1/datasets/hugsim/3DRealCar
+model_base: /home1/irteam/data-vol1/datasets/hugsim/scenes/nuscenes
+uniad_path: none
+vad_path: none
+ltf_path: none
+output_dir: /home1/irteam/data-vol1/datasets/hugsim/runs
+# HD 지도는 load_HD_map: true 인 시나리오만 쓴다(scene-0013-easy-00 은 false). trajdata 이름 nusc_trainval, 경로 = 이 서버 nuScenes
+HD_map:
+  path: /home1/irteam/data-vol1/datasets/nuscenes
+  version: nusc_trainval
