@@ -73,6 +73,11 @@ def main():
     import importlib; importlib.import_module("mmdet3d_plugin")
     from mmdet.datasets import build_dataset
     cfg = Config.fromfile(a.config)
+    # 수정(2026-12-14): config 의 custom_imports(교사 캐시 로더·StashTeacherCamNusc 등록 모듈)를 처리 — 종전엔 빠져 있어 c2_final_v4h* test config 의
+    #   데이터셋 build 가 레지스트리 KeyError 로 멈췄다(tools/test.py 는 처리함). 등록 모듈은 이미 import 된 mmdet3d_plugin 이름을 따른다.
+    if cfg.get("custom_imports", None):
+        from mmcv.utils import import_modules_from_strings
+        import_modules_from_strings(**cfg["custom_imports"])
     ds = build_dataset(cfg.data.test)
     # results.pkl 은 CUDA 텐서를 담고 있다 → GPU 를 쓰지 않도록 역직렬화를 CPU 로 매핑
     import functools
