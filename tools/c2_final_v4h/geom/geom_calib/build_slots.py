@@ -25,7 +25,9 @@ def main():
     # 수정(2026-12-03): 교사 칸 = v4H reghead 기하 npz(build_geom_reghead.py 출력, 점수 ≥ τ 상위 8). 텍스트 칸 대신 같은 키의 객체 사전을 만든다.
     #   name = 머리 클래스, lat/lon = x/y, length/width = l/w, heading = 있음(교통 콘 제외 — 텍스트 규약과 같음), motion = 속력 ≥ 0.5 m/s 이동·아니면 정지,
     #   tvx/tvy = 머리 속도(아래 text_vel 대신), fut = 머리 속도 × 1/2/3 s, ttc = na(머리에 없음), agree = 0(v4H 색인에 순전파-생성 일치율 없음 — 상수).
-    z = np.load(G.GEOM_IN)
+    # 수정(2026-12-15): NpzFile 은 z[key] 마다 zip 에서 배열 전체를 다시 풀어 표본×칸 루프가 ~55 분 걸림 — 한 번만 읽어 사전으로 둔다(값 동일).
+    with np.load(G.GEOM_IN) as zf:
+        z = {k: zf[k] for k in zf.files}
     ans = {}
     CL = ["car", "truck", "construction_vehicle", "bus", "trailer", "barrier", "motorcycle", "bicycle", "pedestrian", "traffic_cone"]
     part_of = {}
@@ -92,7 +94,9 @@ def main():
     F["fold"] = [G.scene_fold(s) if sp == "train" else -1 for s, sp in zip(F.scene, F.split)]
     S = S.merge(F[["token", "k", "ts", "cond", "city", "ego_speed", "n_slots", "agree", "fold", "teacher"]], on="token", how="left")
     os.makedirs(G.OUT, exist_ok=True)
-    S.to_pickle(G.SLOTS); F.to_pickle(G.FRAMES)
+    # 수정(2026-12-15, 검토): 원자 쓰기 — 임시 파일 뒤 교체, frames.pkl 을 마지막에(구동기는 frames.pkl 로 끝을 판정).
+    S.to_pickle(G.SLOTS + ".tmp"); os.replace(G.SLOTS + ".tmp", G.SLOTS)
+    F.to_pickle(G.FRAMES + ".tmp"); os.replace(G.FRAMES + ".tmp", G.FRAMES)
     print("칸", len(S), "프레임", len(F), f"{time.time() - t0:.0f}s")
 
 

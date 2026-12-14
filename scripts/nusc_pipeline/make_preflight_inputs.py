@@ -79,7 +79,7 @@ def main():
            ("./results/hipad_nusc_c2final_v4hs2_stage1_final_ema.pth", str(out / "stage1_final_ema.pth")),
            ("./results/hipad_nusc_c2final_v4hs2_stage2_final_ema.pth", str(out / "stage2_final_ema.pth")),
            ("results/mcmc_sft/c2final_v4hs2_v23/targets_mcmc.npz", str(out / "mcmc_targets/targets_mcmc.npz"))]
-    for f in ("stage1_train_ddp3", "stage2_train_ddp2", "sft_mcmc", "test_seq"):
+    for f in ("stage1_train_ddp3", "stage1_train_ddp4", "stage2_train_ddp2", "sft_mcmc", "test_seq"):   # 수정(2026-12-15): ddp4(./ddp3 상속 → 같은 폴더의 사본을 상속)
         s = (CFG / f"{f}.py").read_text()
         s = re.sub(r'_base_ = \["\.\./', f'_base_ = ["{ROOT}/configs/nuscenes/dn_final/', s)
         for k, v in rep:

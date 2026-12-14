@@ -28,11 +28,13 @@ L "시작 MODE=$MODE pid $$ (캐시 $C)"
 [ -f $C/_index/teacher_A.jsonl ] && [ -f $C/_index/teacher_B.jsonl ] || die "교사 색인 teacher_A/B.jsonl 없음($C/_index) — 캐시 검사·합치기 먼저"
 [ -f $O/teacher_geom_nusc_ggs.npz ] || $PY $GC/build_geom_reghead.py "${B[@]}" --out $O >> $LOG 2>&1 || die "build_geom_reghead"
 L "1) 기하 npz 끝 $(tr -d '\n' < $O/build_stats.json | cut -c1-200)"
-[ -f $O/geom_calib/slots.pkl ] || $PY $GC/geom_calib/build_slots.py >> $LOG 2>&1 || die "build_slots"
+[ -f $O/geom_calib/frames.pkl ] || $PY $GC/geom_calib/build_slots.py >> $LOG 2>&1 || die "build_slots"
 L "2) 칸 표 끝"
 [ -f $O/geom_calib/selection.json ] || $PY $GC/geom_calib/crossval.py >> $LOG 2>&1 || die "crossval"
 L "3) train 교차 선택 끝 $(tr -d '\n ' < $O/geom_calib/selection.json | cut -c1-200)"
 [ $MODE = dry ] && GO=$O/geom_calib/dry_teacher_geom_calib.npz || GO=$V4H_GEOM_OUT
+[ $MODE = dry ] && VJ=$O/geom_calib/dry_val_once.json || VJ=$O/geom_calib/val_once.json
+[ -f $VJ ] && [ ! -f $GO ] && die "final: $VJ 는 있는데 보정 npz 가 없음 — val 1 회 규칙상 자동 재실행 안 함(사용자 판단: 원인 고친 뒤 $VJ 를 치우고 다시)"   # 수정(2026-12-15, 검토 2)
 [ -f $GO ] || $PY $GC/geom_calib/final.py >> $LOG 2>&1 || die "final"
 [ -f $GO ] || die "보정 npz 없음 $GO"
 L "4) 보정 npz 끝 $GO"

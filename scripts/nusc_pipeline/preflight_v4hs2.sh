@@ -9,6 +9,7 @@ source /home1/irteam/data-vol1/hipad_env.sh >/dev/null 2>&1 || exit 1
 cd /home1/irteam/data-vol1/github/PseudoLanguage-WAM || exit 1
 export CUDA_DEVICE_ORDER=PCI_BUS_ID PYTHONPATH=. PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True OMP_NUM_THREADS=8 MKL_NUM_THREADS=8 OPENBLAS_NUM_THREADS=1 HIPAD_ALLOW_GPU0=1
 PYB=/home1/irteam/data-vol1/anaconda3/envs/hipad_bw/bin; PY=$PYB/python
+S1CFG=${S1CFG:-stage1_train_ddp3}   # 수정(2026-12-15, 검토 1·2): 1 단계 설정 이름(4 장 전환 시 stage1_train_ddp4)
 GPUS3=${GPUS3:-0,2,3}; GPUS2=${GPUS2:-0,1}; GPU1=${GPU1:-1}
 O=results/nusc_pipeline/dryrun/preflight; C=$O/configs; mkdir -p $O; LOG=$O/run.log
 L() { echo "[$(date '+%m-%d %H:%M:%S')] $*" | tee -a $LOG; }
@@ -29,7 +30,7 @@ trn() {   # tr <cfg> <wd> <gpus> <iters> <ckpt_interval> <port>
     CUDA_VISIBLE_DEVICES="" $PY tools/ema_to_ckpt.py $wd $it --config $cfg >> $LOG 2>&1 || die "EMA $wd"
 }
 # 1) 1 단계 ddp3 30 회 → 반복 시간(10 회 이후 중앙값)
-trn $C/stage1_train_ddp3.py $O/s1 $GPUS3 30 30 30351
+trn $C/$S1CFG.py $O/s1 $GPUS3 30 30 30351
 ln -sfn s1/iter_30_ema.pth $O/stage1_final_ema.pth
 S1T=$($PY - $O/s1 <<'EOF'
 import glob, json, statistics, sys
@@ -38,7 +39,7 @@ t = [x["time"] for x in r if x.get("iter", 0) > 10]
 print(f"{statistics.median(t):.3f}" if t else "NA")
 EOF
 )
-echo "$S1T" > $O/stage1_s_per_iter.txt; L "1) 1 단계 30 회 끝 — 반복당 ${S1T} s (ddp3, GPU 당 16)"
+echo "$S1T" > $O/stage1_s_per_iter.txt; L "1) 1 단계 30 회 끝 — 반복당 ${S1T} s ($S1CFG, GPU $GPUS3)"
 # 2) 2 단계 ddp2 21 회(누적 3)
 trn $C/stage2_train_ddp2.py $O/s2 $GPUS2 21 21 30361
 ln -sfn s2/iter_21_ema.pth $O/stage2_final_ema.pth

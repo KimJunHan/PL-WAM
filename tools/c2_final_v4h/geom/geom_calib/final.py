@@ -176,7 +176,8 @@ def main():
     z = np.load(G.GEOM_IN)
     if DRY:
         keepz = np.isin(z["tokens"], S.token.unique())
-        z = {k: z[k][keepz] for k in z.files}
+        # 수정(2026-12-15): 0 차원 meta 등 표본 축이 없는 키는 거르지 않고 그대로 둔다(IndexError 원인).
+        z = {k: (z[k][keepz] if z[k].ndim >= 1 and z[k].shape[0] == len(keepz) else z[k]) for k in z.files}
     toks = z["tokens"]; ti = {t: i for i, t in enumerate(toks)}
     N = len(toks)
     r = np.array([ti[t] for t in S.token]); s = S.slot.to_numpy()
@@ -198,12 +199,15 @@ def main():
                           obj_xy_cal="A2 위치(사전 등록 통과 시 보정, 아니면 원본과 같음)",
                           obj_track_npts="인과 궤적 점 수(1 = 연결 없음)", obj_cls="DET 클래스 색인(−1 = 빈 칸)"),
                 det_classes=G.DET)
-    np.savez(G.GEOM_OUT, tokens=toks, obj=z["obj"], obj_valid=z["obj_valid"], map=z["map"], map_valid=z["map_valid"],
+    # 수정(2026-12-15, 검토): 원자 쓰기 — 임시 .npz 에 쓴 뒤 교체(부분 파일이 끝난 것으로 보이지 않게).
+    tmp_out = G.GEOM_OUT[:-4] + ".tmp.npz" if G.GEOM_OUT.endswith(".npz") else G.GEOM_OUT + ".tmp.npz"
+    np.savez(tmp_out, tokens=toks, obj=z["obj"], obj_valid=z["obj_valid"], map=z["map"], map_valid=z["map_valid"],
              obj_conf=put(conf, (), 0.0), obj_conf_table=put(conf_tab, (), 0.0), obj_vel=put(VEL[npz_vel["obj_vel"][0]], (2,), 0.0),
              obj_vel_bidir=put(VEL[npz_vel["obj_vel_bidir"][0]], (2,), 0.0), obj_vel_notrack=put(VEL[npz_vel["obj_vel_notrack"][0]], (2,), 0.0),
              obj_vel_text=put(S[["tvx", "tvy"]].to_numpy(float), (2,), np.nan), obj_xy_cal=put(xy_cal, (2,), 0.0),
              obj_track_npts=put((T4 if npz_vel["obj_vel"][0] == "V4" else GT4)["n_pts"].astype(float), (), 0.0), obj_cls=cls, obj_oof=oof,
              meta=np.array(json.dumps(meta, ensure_ascii=False)))
+    os.replace(tmp_out, G.GEOM_OUT)
     log("npz", G.GEOM_OUT)
 
 
