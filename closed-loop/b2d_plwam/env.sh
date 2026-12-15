@@ -10,3 +10,4 @@ export OPENBLAS_CORETYPE=SkylakeX TOKENIZERS_PARALLELISM=false OMP_NUM_THREADS=$
 if ls $REPO/projects/mmdet3d_plugin/ops/daf_det/deformable_aggregation_det_ext*.so >/dev/null 2>&1; then export HIPAD_DAF_DETERMINISTIC=1; else unset HIPAD_DAF_DETERMINISTIC; fi
 export LAQ_TEACHER_BUILDER=vlm_online_b2d:build
 PY=/home1/irteam/data-vol1/anaconda3/envs/hipad_bw/bin/python
+export LD_LIBRARY_PATH=${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}/home1/irteam/data-vol1/envs/vulkan_only   # Vulkan 로더(run_220.py 의 시작 전 검사용)
