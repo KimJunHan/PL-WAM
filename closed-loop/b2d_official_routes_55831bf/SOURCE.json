@@ -1,0 +1,13 @@
+{
+  "repository": "https://github.com/Thinklab-SJTU/Bench2Drive",
+  "commit": "55831bf43c8097404157753afb21990a192c7a6d",
+  "downloaded": "2026-12-15",
+  "note": "수정하지 않은 공식 파일. 여기서 파이썬을 실행하지 말고 경로로 부른다.",
+  "sha256": {
+    "ability_benchmark.py": "5175baabc114e5afe537893ab1a39a69bbc42b451833195337f6bfd0c0380b51",
+    "bench2drive220.xml": "ffff24b3a2b8584632730fb42de7cb6036af780c3952cfef08ee8cf96a712f88",
+    "efficiency_smoothness_benchmark.py": "d5742725312a461c9877519ed79319f06e076ac6590e77312b740d3e0bb12b7f",
+    "merge_route_json.py": "8ffc1a8dd9239dd1db9dc66ff0183c57fccd8ab2f1120a7125c7e0d827590442",
+    "weather.xml": "14ed1c85ba5c8c9aa97e6b95ce0d9d85742310a9f13154690ec1f34577eb505b"
+  }
+}
