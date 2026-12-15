@@ -22,6 +22,7 @@ import common as C1  # noqa: E402
 import common_v2 as V  # noqa: E402
 import navsim_teacher_common as N  # noqa: E402
 import geom_v4 as GV  # noqa: E402
+from sft_common import local_path as _local_path  # noqa: E402  수정(2026-12-15)
 
 NAVTRAIN_PKL = "/home1/irteam/data-vol1/nas_mirror/nuscenes_original_junhan/phd_thesis/navsim/infos/navsim_20261019/navsim_navtrain.pkl"
 #   = v2 NAVSIM 교사 GT 생성에 쓴 infos(stats_navtrain.json 'infos' 의 /mnt/nas2/ → nas_mirror/, sft_common.PATH_PREFIX_MAP 과 같은 대응)
@@ -181,6 +182,7 @@ def fmt_far_object(r):
 # ---------------------------------------------------------------- 머리 정답(카메라 가시성·LiDAR 점)
 def load_pcd_xyz(path):
     """OpenScene MergedPointCloud .pcd(v0.7, binary, x y z intensity lidar_info ring) → (n, 3) float64, 라이다 프레임."""
+    path = _local_path(path)   # 수정(2026-12-15): infos 의 /mnt/nas2/ 경로 → 이 서버 경로(영상과 같은 PATH_PREFIX_MAP)
     with open(path, "rb") as f:
         hdr = {}
         while True:
