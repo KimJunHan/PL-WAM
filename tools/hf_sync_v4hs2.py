@@ -19,10 +19,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # 수정(2026-12-14): HF 는 kimjunhan 계정만 사용(사용자 — SelfDriving-VLA 는 쓰지 않음)
 DS, MD = "kimjunhan/PL-WAM-v4hs2-data", "kimjunhan/PL-WAM-v4hs2"
 MAP = [(f"data/vla_teacher/{n}", DS, "dataset", f"v4hs2/data/{n}") for n in ("v4", "v4h", "v4hs", "v4hs2")] + [
-    ("data/nuscenes/laq_cache_v4hs2", DS, "dataset", "v4hs2/cache"),
+    # 수정(2026-12-15): 캐시(약 0.45 TB)는 올리지 않는다 — HF 비공개 한도 100 GB 가 차서 10:23 부터 모든 업로드가 실패했다. 캐시는 모델에서 다시 만들 수 있다.
     ("results/teacher_v4hs2", MD, "model", "v4hs2"),
 ]
-SKIP_PARTS = (".tmp", ".incomplete", "__pycache__", ".lock", ".cache")
+# 수정(2026-12-15): 재개용 latest 는 뺀다(40 분마다 바뀌어 옛 판이 저장 공간에 쌓인다). best·final·병합본은 생기는 대로 올린다(모델 저장소는 12-15 공개로 전환).
+SKIP_PARTS = ("latest", ".tmp", ".incomplete", "__pycache__", ".lock", ".cache")
 STATE = os.path.join(ROOT, "results", ".hf_sync_v4hs2_state.json")
 MAX_FILES, MAX_BYTES = 400, 20 * 1024 ** 3
 
