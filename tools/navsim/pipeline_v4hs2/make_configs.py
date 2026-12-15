@@ -3,10 +3,12 @@
 #     (1) 교사 로더 → LoadTeacherCacheNuscLightARH(context + reghead 300, v4HS2 선택 A 표식)  (2) 영상·점 적재 바로 뒤 StashTeacherCamNavsim
 #     (3) Collect 에 teacher_l2i
 #   실행: PYTHONPATH=. python tools/navsim/pipeline_v4hs2/make_configs.py [--check]   (--check: 파일을 쓰지 않고 지금 파일과 같은지만 본다)
+#   부모 config 에서 물려받는 옛 경로(옛 은닉 캐시·옛 기하 사전·옛 load_from)는 rest() 가 모두 지금 경로로 덮어쓰고, 해석한 config 에 남아 있으면 멈춘다.
 import argparse
 import copy
 import os
 import pprint
+import re
 import sys
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
@@ -61,6 +63,41 @@ def plain(x):
     return x
 
 
+OLD = re.compile(r"laq_cache(?!_v4hs2)|ggs_2026|c2_final_navsim_2026|laq_v2_teacher|data/infos/navsim_navtest\.pkl")
+EVAL_INFO = "data/infos/navsim_20261019/navsim_navtest.pkl"
+
+
+def old_paths(x, p=""):
+    """해석한 config 에 남은 옛 경로(키, 값)."""
+    if isinstance(x, dict):
+        return [r for k, v in x.items() for r in old_paths(v, f"{p}.{k}")]
+    if isinstance(x, (list, tuple)):
+        return [r for i, v in enumerate(x) for r in old_paths(v, f"{p}[{i}]")]
+    return [(p, x)] if isinstance(x, str) and OLD.search(x) else []
+
+
+def no_input(x, p=""):
+    """사슬이 만들지 않는 입력 파일(앵커·사전학습 가중치·info·지도 정답·자차 입력) 가운데 없는 것(키, 값)."""
+    if isinstance(x, dict):
+        return [r for k, v in x.items() for r in no_input(v, f"{p}.{k}")]
+    if isinstance(x, (list, tuple)):
+        return [r for i, v in enumerate(x) for r in no_input(v, f"{p}[{i}]")]
+    made = ("results/", "./results/", "evaluation/", CACHE)
+    return [(p, x)] if isinstance(x, str) and x.endswith((".pkl", ".npy", ".npz", ".pth", ".json")) and not x.startswith(made) and not os.path.exists(os.path.join(ROOT, x)) else []
+
+
+def rest(p, train=False, geom=None):
+    """학습(평가)에 쓰이지 않지만 부모에서 물려받는 나머지 경로를 지금 것으로 맞춘다. train=True: 시험 쪽 pipeline, False: 학습 쪽 pipeline 을 바꾼다."""
+    o = [f'teacher_cache_root = qwen_cache_dir = "{CACHE}"', f"teacher_loader = {pf(dict(LOADER, _delete_=True))}", f'eval_config = dict(ann_file="{EVAL_INFO}")']
+    if "c2_geom" in p:
+        o.append(f'c2_geom, c2_calib = {geom}, "{GEOM}/calib_teacher_geom.json"')
+    if train:
+        o += ["train_pipeline = data[\"train\"][\"pipeline\"]", f"test_pipeline = {pf(conv(p.data.test.pipeline))}", "data.update(val=dict(pipeline=test_pipeline), test=dict(pipeline=test_pipeline))"]
+    else:
+        o += [f"train_pipeline = {pf(conv(p.data.train.pipeline))}", "data.update(train=dict(pipeline=train_pipeline))"]
+    return "# 아래는 이 config 로 쓰지 않는 항목이 옛 경로를 물려받지 않게 덮어쓴 것\n" + "\n".join(o) + "\n"
+
+
 def pf(x):
     return pprint.pformat(plain(x), width=170, sort_dicts=False)
 
@@ -86,9 +123,9 @@ model = dict(qwen_cache_dir="{CACHE}", head=dict(onedecoder_head=dict(
 run_name = "hipad_navsim_c2final_v4hs2_stage1_ddp4"
 evaluation = dict(jsonfile_prefix="evaluation/hipad_navsim_c2final_v4hs2_stage1_ddp4")
 data = dict(samples_per_gpu=16, train=dict(pipeline={pf(pl)}))
-'''
+{rest(p, True, tr)}'''
     b = "c2_final_20261205/stage2_train_ddp1.py"; p = parent(b); pl = conv(p.data.train.pipeline)
-    F["stage2_train_ddp1.py"] = f'''# 신규(2026-12-15): NAVSIM 현재 모델 2 단계(GPU 1 장). make_configs.py 생성.
+    F["stage2_train_ddp1.py"] = f'''# 신규(2026-12-15): NAVSIM 현재 모델 2 단계(GPU 1 장, STAGE2_GPUS=1) + 2·4 장 판의 부모. make_configs.py 생성.
 #   부모 = ../{b} (배치 8 × 누적 6 = 48 표본/step, 129,060 iter = 21,510 step, lr 2e-5, EMA 0.999592/980) — 반복 수·학습률 그대로.
 #   바뀐 것 = 1 단계 config 머리말의 현재 모델 입력·지도 사전·기하 사전. 시작 = 이 사슬 1 단계 최종 EMA.
 _base_ = ["../{b}"]
@@ -96,9 +133,10 @@ _base_ = ["../{b}"]
 {RPE}{C2 % (tr, GEOM)})))
 load_from = "./results/hipad_navsim_c2final_v4hs2_stage1_final_ema.pth"
 run_name = "hipad_navsim_c2final_v4hs2_stage2_ddp1"
+evaluation = dict(jsonfile_prefix="evaluation/hipad_navsim_c2final_v4hs2_stage2_ddp1")
 data = dict(train=dict(pipeline={pf(pl)}))
-'''
-    F["stage2_train_ddp2.py"] = '''# 신규(2026-12-15): NAVSIM 2 단계 GPU 2 장 판(선택 — 사용자 결정. 기본은 stage2_train_ddp1.py). make_configs.py 생성.
+{rest(p, True, tr)}'''
+    F["stage2_train_ddp2.py"] = '''# 신규(2026-12-15): NAVSIM 2 단계 GPU 2 장 판(STAGE2_GPUS=2. 기본은 stage2_train_ddp4.py). make_configs.py 생성.
 #   2 × 8 × 누적 3 = 48 표본/step(1 장 판과 같음), 64,530 iter = 21,510 step(같음), 예열·저장 간격·EMA 갱신 간격은 step 기준으로 같게 반으로.
 #   스트림 그룹 6 → 3(GPU 마다 3, 모두 6). GRPO 는 그룹 6 을 쓰므로 sft_mcmc.py(그룹 6)로 이어진다 — 그룹 수는 저장 가중치와 무관.
 _base_ = ["./stage2_train_ddp1.py"]
@@ -125,7 +163,7 @@ run_name = "hipad_navsim_c2final_v4hs2_stage2_ddp2"
     for h in quad:
         if h["type"] == "EMASidecarHook":
             h["update_every"] = 1
-    F["stage2_train_ddp4.py"] = '''# 신규(2026-12-15): NAVSIM 2 단계 GPU 4 장 판(선택 — 사용자 결정. 기본은 stage2_train_ddp1.py). make_configs.py 생성.
+    F["stage2_train_ddp4.py"] = '''# 신규(2026-12-15): NAVSIM 2 단계 GPU 4 장 판(사슬의 기본, STAGE2_GPUS=4). make_configs.py 생성.
 #   4 × 12 × 누적 1 = 48 표본/step(1 장 판과 같음), 21,510 iter = 21,510 step(같음). 예열·저장·EMA 간격은 step 기준으로 같다.
 #   스트림 = 4 × 12 × 그룹 1 = 48 개(1 장 판 8 × 그룹 6 과 같음). 다른 점: GPU 별 BN 배치 8 → 12.
 _base_ = ["./stage2_train_ddp1.py"]
@@ -149,8 +187,9 @@ _base_ = ["../{b}"]
 {RPE}{C2 % (tr, GEOM)})))
 load_from = "./results/hipad_navsim_c2final_v4hs2_stage2_final_ema.pth"
 run_name = "hipad_navsim_c2final_v4hs2_stage3_sft_mcmc"
+evaluation = dict(jsonfile_prefix="evaluation/hipad_navsim_c2final_v4hs2_stage3_sft_mcmc")
 data = dict(train=dict(plan_sft_target_file="results/navsim_pipeline_v4hs2/mcmc/targets_mcmc.npz", pipeline={pf(pl)}))
-'''
+{rest(p, True, tr)}'''
     b = "c2_final_20261205/test.py"; p = parent(b); pl = conv(p.data.test.pipeline)
     F["test.py"] = f'''# 신규(2026-12-15): NAVSIM 현재 모델 평가·덤프 config. make_configs.py 생성. 부모 = ../{b}(navtest, batch 1).
 #   navhard 는 사슬이 tools/navsim/pipeline_v4hs2/make_navhard_cfg.py 로 만든다(navhard info·지도·캐시).
@@ -159,10 +198,14 @@ _base_ = ["../{b}"]
 {RPE}{C2 % (allg, GEOM)})))
 test_pipeline = {pf(pl)}
 data = dict(val=dict(pipeline=test_pipeline), test=dict(pipeline=test_pipeline))
-'''
+load_from = None   # 평가·덤프 도구는 체크포인트를 인자로 받는다
+run_name = "hipad_navsim_c2final_v4hs2_test"
+evaluation = dict(jsonfile_prefix="evaluation/hipad_navsim_c2final_v4hs2_test")
+{rest(p, False, allg)}'''
     F["test_navtrain.py"] = f'''# 신규(2026-12-15): navtrain 덤프(MCMC 목표·선택 스택) 전용 — ./test.py 와 같고 교사 기하는 navtrain npz 만. make_configs.py 생성.
 _base_ = ["./test.py"]
 model = dict(head=dict(onedecoder_head=dict(c2r=dict(geom={tr}))))
+c2_geom = {tr}
 '''
     F["grpo_s0.py"] = '''# 신규(2026-12-15): NAVSIM 현재 모델 GRPO(시드 0) — 값은 configs/grpo_unified/navsim_s0.py(공통 + navsim_base) 그대로(3,000 step, lr 1e-5,
 #   보상 가중 ep 5·ttc 5·lk 2·hc 2·ec 2). 논문 본문 식의 (5, 10, 2, 2, 5) 는 옛 안전 GRPO(configs/navsim/v2_teacher/grpo_safe_20261116)의 값이다 — 코드 값을 쓴다.
@@ -185,6 +228,15 @@ def main():
             open(q, "w").write(s); print("쓴 파일", q)
     if bad:
         sys.exit(f"[불일치] {bad}")
+    from mmcv import Config
+    for n in files():
+        cfg = Config.fromfile(os.path.join(OUT, n), import_custom_modules=False)._cfg_dict.to_dict()
+        old = old_paths(cfg)
+        if old:
+            sys.exit(f"[옛 경로 남음] {n}: {old}")
+        miss = no_input(cfg)
+        if miss:
+            sys.exit(f"[입력 없음] {n}: {miss}")
     print("CONFIGS_OK")
 
 

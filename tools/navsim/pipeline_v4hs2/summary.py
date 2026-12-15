@@ -18,8 +18,8 @@ def main():
         for d in ("top1", "sf_ec_ag"):
             p = os.path.join(a.eval, sp, d, "score.log"); t = open(p, errors="replace").read()
             m = re.findall(val, t, re.M)
-            if not re.search(ok, t, re.M) or len(m) != 1:
-                raise SystemExit(f"{p}: 검사 OK 줄 또는 EPDMS 줄이 없다(또는 둘 이상)")
+            if not re.search(ok, t, re.M) or len(m) != 1 or f"SCORES_OK {sp} " not in t:
+                raise SystemExit(f"{p}: 검사 OK 줄(공용·check_scores.py) 또는 EPDMS 줄이 없다(또는 둘 이상)")
             r["epdms"].setdefault(sp, {})[d] = float(m[0]) * 100
     g3 = os.path.join(a.grpo, "G3_STOP.json")
     r.update(held_navtrain=json.load(open(a.held))["metrics"], grpo_stopped_early=json.load(open(g3)) if os.path.exists(g3) else None, seeds=1)

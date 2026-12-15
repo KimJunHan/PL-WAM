@@ -1,4 +1,4 @@
-# 신규(2026-12-15): NAVSIM 2 단계 GPU 2 장 판(선택 — 사용자 결정. 기본은 stage2_train_ddp1.py). make_configs.py 생성.
+# 신규(2026-12-15): NAVSIM 2 단계 GPU 2 장 판(STAGE2_GPUS=2. 기본은 stage2_train_ddp4.py). make_configs.py 생성.
 #   2 × 8 × 누적 3 = 48 표본/step(1 장 판과 같음), 64,530 iter = 21,510 step(같음), 예열·저장 간격·EMA 갱신 간격은 step 기준으로 같게 반으로.
 #   스트림 그룹 6 → 3(GPU 마다 3, 모두 6). GRPO 는 그룹 6 을 쓰므로 sft_mcmc.py(그룹 6)로 이어진다 — 그룹 수는 저장 가중치와 무관.
 _base_ = ["./stage2_train_ddp1.py"]

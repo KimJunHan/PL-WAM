@@ -61,3 +61,42 @@ data = dict(samples_per_gpu=16, train=dict(pipeline=[{'type': 'LoadMultiViewImag
            'gt_agent_fut_masks',
            'teacher_l2i'],
   'meta_keys': ['T_global', 'T_global_inv', 'timestamp', 'instance_id', 'scene_token', 'token']}]))
+# 아래는 이 config 로 쓰지 않는 항목이 옛 경로를 물려받지 않게 덮어쓴 것
+teacher_cache_root = qwen_cache_dir = "data/navsim/laq_cache_v4hs2"
+teacher_loader = {'type': 'LoadTeacherCacheNuscLightARH',
+ 'cache_root': 'data/navsim/laq_cache_v4hs2',
+ 'folders': ['context'],
+ 'hidden_dim': 1536,
+ 'expect_lens': None,
+ 'meta_expect': {'context': {'prompt_mode': 'B', 'cache_option': 'inference_light_A', 'constrained_decoding': 'none_prefix_only_A', 'teacher_version': 'v4HS2'}},
+ '_delete_': True}
+eval_config = dict(ann_file="data/infos/navsim_20261019/navsim_navtest.pkl")
+train_pipeline = data["train"]["pipeline"]
+test_pipeline = [{'type': 'LoadMultiViewImageFromFiles', 'to_float32': True},
+ {'type': 'StashTeacherCamNavsim'},
+ {'type': 'ResizeCropFlipImage'},
+ {'type': 'BEVObjectRangeFilter', 'point_cloud_range': [-50.0, -50.0, -5.0, 50.0, 50.0, 3.0]},
+ {'type': 'InstanceNameFilter', 'classes': ['vehicle', 'pedestrian', 'bicycle', 'traffic_cone', 'barrier', 'czone_sign', 'generic_object']},
+ {'type': 'NormalizeMultiviewImage', 'mean': [123.675, 116.28, 103.53], 'std': [58.395, 57.12, 57.375], 'to_rgb': True},
+ {'type': 'LoadTeacherCacheNuscLightARH',
+  'cache_root': 'data/navsim/laq_cache_v4hs2',
+  'folders': ['context'],
+  'hidden_dim': 1536,
+  'expect_lens': None,
+  'meta_expect': {'context': {'prompt_mode': 'B', 'cache_option': 'inference_light_A', 'constrained_decoding': 'none_prefix_only_A', 'teacher_version': 'v4HS2'}}},
+ {'type': 'NuScenesSparse4DAdaptor'},
+ {'type': 'Collect',
+  'keys': ['img',
+           'qwen_hidden',
+           'qwen_mask',
+           'qwen_type',
+           'gt_bboxes_3d',
+           'gt_labels_3d',
+           'timestamp',
+           'projection_mat',
+           'image_wh',
+           'ego_status',
+           'gt_ego_fut_cmd',
+           'teacher_l2i'],
+  'meta_keys': ['T_global', 'T_global_inv', 'timestamp', 'scene_token', 'token']}]
+data.update(val=dict(pipeline=test_pipeline), test=dict(pipeline=test_pipeline))

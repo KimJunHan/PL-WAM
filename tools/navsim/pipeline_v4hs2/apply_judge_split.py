@@ -21,6 +21,7 @@ import time
 import numpy as np
 
 HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "epdms91")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, "..", "epdms92"))
 sys.path.insert(0, os.path.join(HERE, "..", "epdms92_lang"))
@@ -33,6 +34,7 @@ import fastsw as FS  # noqa: E402
 import lang_lib as LL  # noqa: E402
 import mapfeat92 as MF  # noqa: E402
 import agfeat as AG  # noqa: E402
+import atomic_feats as AF  # noqa: E402
 
 LL.LANG_KEYS["ag"] = "af"   # tune_ag.py 와 같은 등록
 assert list(LL.LANG_KEYS) == ["lang", "langS", "ag"], LL.LANG_KEYS   # 검토 A: 열 순서가 학습 때와 같아야 함(폭만으로는 못 잡음)
@@ -69,11 +71,8 @@ def main():
     if set(toks) != set(ref) or set(toks) != set(ecp):
         raise SystemExit("token 집합이 기준/EC pred 와 다르다")
     # 지도·에이전트 특징(덤프 순서) — tune 과 같은 함수
-    MF.run_dir(a.modes_dir)
-    mz = np.load(os.path.join(a.modes_dir, "mapfeat.npz")); assert np.array_equal(mz["tokens"], zn["tokens"])
-    d["mf"] = mz["mf"].astype(np.float64)
-    af = AG.compute_dir(a.modes_dir)
-    d["af"] = af.astype(np.float64)
+    mf, af = AF.feats(a.modes_dir, MF, AG)
+    d["mf"], d["af"] = mf.astype(np.float64), af.astype(np.float64)
     rec = AE.infos_table(a.infos)
     prev = AE.prev_navtest(toks, rec) if a.mapping == "navtest" else AE.prev_navhard(toks)
     order = AE.topo(toks, prev)
@@ -143,7 +142,8 @@ def main():
               rule=rule, heads=os.path.abspath(a.heads), mapping=a.mapping, modes_dir=os.path.abspath(a.modes_dir),
               ref_pred=os.path.abspath(a.ref_pred), ec_dir=os.path.abspath(a.ec_dir),
               tool="tools/navsim/pipeline_v4hs2/apply_judge_split.py", seconds=time.time() - t0, finished=time.strftime("%F %T"))
-    json.dump(st, open(os.path.join(a.out_dir, "apply_stats.json"), "w"), indent=1, ensure_ascii=False)
+    json.dump(st, open(os.path.join(a.out_dir, "apply_stats.json.tmp"), "w"), indent=1, ensure_ascii=False)
+    os.replace(os.path.join(a.out_dir, "apply_stats.json.tmp"), os.path.join(a.out_dir, "apply_stats.json"))
     print(json.dumps({k: v for k, v in st.items() if k != "rule"}, indent=1, ensure_ascii=False))
 
 

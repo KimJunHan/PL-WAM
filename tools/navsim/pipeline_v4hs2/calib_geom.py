@@ -13,6 +13,7 @@ import numpy as np
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 GT_NAMES = ["vehicle", "pedestrian", "bicycle", "traffic_cone", "barrier", "czone_sign", "generic_object"]   # 교사 클래스 순서(car ↔ vehicle)
 EDGES = [0.0, 10.0, 20.0, 30.0, 1000.0]
+INC_TOL = 0.1   # 앞 두 증분의 길이 합 / 속력(1 초 이동이면 1). 실측 0.998
 
 
 def robust_std(x):
@@ -113,6 +114,9 @@ def main():
                 gt_fut_increment_check_median=float(np.median(vel_chk)) if vel_chk else None, seconds=time.time() - t0)
     if not (np.isfinite(sig_r + sig_t).all() and np.isfinite(sig_fut) and np.isfinite(logit).all()):
         raise SystemExit(f"보정값 비유한 {calib}")
+    m = diag["gt_fut_increment_check_median"]
+    if m is None or not abs(m - 1.0) <= INC_TOL:             # 정답 미래가 0.5 초 증분이 아니면 sig_fut 가 틀린다
+        raise SystemExit(f"미래 증분 검사 실패: 중앙값 {m}, 기대 1 ± {INC_TOL}")
     json.dump(dict(calib=calib, diag=diag, note="navtrain, 관문 token 제외, LiDAR 미사용"), open(a.out, "w"), indent=1, ensure_ascii=False)
     print(json.dumps(dict(calib=calib, diag=diag), ensure_ascii=False, indent=1), "\nCALIB_DONE", flush=True)
 

@@ -22,6 +22,7 @@ import fastsw as FS  # noqa: E402
 import lang_lib as LL  # noqa: E402
 import mapfeat92 as MF  # noqa: E402
 import agfeat as AG  # noqa: E402
+import atomic_feats as AF  # noqa: E402
 
 LL.LANG_KEYS["ag"] = "af"                       # tune_ag.py 와 같은 등록(열 순서)
 GROUPS = ("risk", "score", "len", "traj", "ego", "ecpen", "featcos", "ctx", "map", "ag")   # = tune_ag.VARIANTS["pcm_ag"]["groups"]
@@ -35,11 +36,8 @@ def load(a, split):
     d = SL.load_multi(a.dirs, a.chains, split, a.ego)
     tok, mf, af = [], [], []
     for dd in a.dirs:
-        t = np.load(os.path.join(dd, "modes.npz"))["tokens"]
-        z = np.load(MF.run_dir(dd)); assert np.array_equal(z["tokens"], t)
-        q = os.path.join(dd, "agfeat.npz")
-        x = np.load(q)["af"] if os.path.exists(q) else AG.compute_dir(dd)
-        tok.append(t.astype(str)); mf.append(z["mf"]); af.append(x)
+        t = np.load(os.path.join(dd, "modes.npz"))["tokens"]; m, x = AF.feats(dd, MF, AG)
+        tok.append(t.astype(str)); mf.append(m); af.append(x)
     ix = {t: i for i, t in enumerate(np.concatenate(tok))}; j = np.array([ix[t] for t in d["tokens"]])
     d["mf"], d["af"] = (np.concatenate(v)[j].astype(np.float64) for v in (mf, af))
     if not (np.isfinite(d["mf"]).all() and np.isfinite(d["af"]).all()):
@@ -48,7 +46,7 @@ def load(a, split):
     if ch["mode"] != "A_then_pen" or ch["pen"] != "learned" or lh["features"] != E.KIN_NAMES:
         raise SystemExit("EC 벌점 설정이 다르다")
     os.makedirs(a.out, exist_ok=True)
-    EC = SL.ec_tables(d, os.path.join(a.out, f"ec_{split}.npz"))
+    EC = AF.ec_tables(SL, d, os.path.join(a.out, f"ec_{split}.npz"))
     risk, p = E.safety_risk(d, a.heads)
     return d, EC, risk, p, SL.ec_pen_table(lh["model"], SL.kin_all(d)), ch["lam"]
 
