@@ -28,14 +28,15 @@ f = 'results/backup_paths_final.txt'; paths = [l.strip() for l in open(f) if l.s
 for p in dict.fromkeys(paths):
     if not os.path.exists(p): say('[없음]', p); fail += 1; continue
     try:
-        if os.path.isdir(p): a.upload_folder(repo_id=R, folder_path=os.path.realpath(p), path_in_repo='final/' + p.strip('/'), commit_message=f'final {p}')
+        if os.path.isdir(p): a.upload_folder(repo_id=R, folder_path=os.path.realpath(p), path_in_repo='final/' + p.strip('/'), commit_message=f'final {p}',
+                                             ignore_patterns=['README.md', '**/README.md'])  # 학습 도구가 만든 README 는 로컬 경로가 적혀 HF 가 폴더 전체를 거부한다
         else: a.upload_file(repo_id=R, path_or_fileobj=os.path.realpath(p), path_in_repo='final/' + p.strip('/'), commit_message=f'final {p}')
     except Exception as e: fail += 1; say('[실패]', p, type(e).__name__, str(e)[:200])
 remote = {x.path: x.size for x in a.list_repo_tree(R, recursive=True) if hasattr(x, 'size')}
 bad = []
 for p in dict.fromkeys(paths):
     fs = [os.path.join(dp, n) for dp, _, ns in os.walk(p, followlinks=True) for n in ns] if os.path.isdir(p) else [p]
-    bad += [x for x in fs if os.path.exists(x) and '.cache/' not in x and remote.get('final/' + os.path.normpath(x)) != os.path.getsize(x)]
+    bad += [x for x in fs if os.path.exists(x) and '.cache/' not in x and os.path.basename(x) != 'README.md' and remote.get('final/' + os.path.normpath(x)) != os.path.getsize(x)]
 msg = f'모델·결과 경로 {len(paths)} 개, 크기 불일치 {len(bad)}, 실패 {fail}'
 say(msg, bad[:5]); open('results/backup/daily_status.txt', 'a').write(time.strftime('%F %T ') + msg + '\n')
 EOF
