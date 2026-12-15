@@ -39,9 +39,12 @@ trap cleanup EXIT; trap 'exit 143' TERM INT
 [ -f $R/FAIL ] && { echo "FAIL 있음 — 원인을 고친 뒤 지우고 다시 실행: $(cat $R/FAIL)"; exit 1; }
 [ $NG = 4 ] || die "GPU 4 장 구성만 지원(GPUS=${GPUS:-})"
 [ -f $R/stage_plan.txt ] || echo "2 2" > $R/stage_plan.txt
+rm -f -- "${R:?}/DONE"   # 주행 체인이 지난 실행의 끝 표식을 믿지 않게. 끝까지 확인한 뒤 다시 쓴다
 echo $$ > $R/chain.pid; log "시작 pid $$ GPU ${GP[*]} NO_GRAD_CKPT=$NO_GRAD_CKPT"
-wait_gpus(){ local t0=0 ok g; while :; do ok=1; for g in "${GP[@]}"; do
-      [ "$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i $g)" -ge $NEED_MB ] || ok=0; done
+wait_gpus(){ local t0=0 ok g v bad=0; while :; do ok=1; for g in "${GP[@]}"; do
+      v=$(timeout 60 nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i $g 2>/dev/null | tr -d ' ')
+      if [[ $v =~ ^[0-9]+$ ]]; then [ $v -ge $NEED_MB ] || { [ $ok = 1 ] && ok=0; }; else ok=-1; fi; done
+    if [ $ok = -1 ]; then bad=$((bad + 1)); [ $bad -ge 10 ] && die "nvidia-smi 를 10 번 잇달아 읽지 못했다"; else bad=0; fi
     [ $ok = 1 ] && return 0; stopchk
     [ $(( $(date +%s) - t0 )) -ge 1800 ] && { log "GPU 대기(빈 메모리 ≥ $NEED_MB MiB)"; t0=$(date +%s); }; sleep 60; done; }
 
@@ -51,7 +54,8 @@ queue(){ local n=$1 ppg=$2 q=$R/queue_$1 s p rc=0 pids=(); shift 2; local J=("$@
   slot(){ local g=$1 j; for j in "${J[@]}"; do
       [ -f $q/$j.done ] && continue; ls $c/*.failed >/dev/null 2>&1 && return 1; [ -f $R/STOP ] && return 3
       mkdir $c/$j.claim 2>/dev/null || continue
-      if run_$n $g $j >> $LG/$n.$j.log 2>&1; then touch $q/$j.done; else touch $c/$j.failed; return 1; fi; done; }
+      # 일시 오류면 60 s 뒤 한 번 더. 자식은 잠금 fd 를 물려받지 않는다
+      if run_$n $g $j >> $LG/$n.$j.log 2>&1 8>&- 9>&- || { [ ! -f $R/STOP ] && log "$n $j 실패 → 60 s 뒤 한 번 다시" && sleep 60 8>&- 9>&- && run_$n $g $j >> $LG/$n.$j.log 2>&1 8>&- 9>&-; }; then touch $q/$j.done; else touch $c/$j.failed; return 1; fi; done; }
   for s in $(seq 0 $((NG * ppg - 1))); do slot ${GP[$((s % NG))]} & pids+=($!); sleep 5; done
   for p in "${pids[@]}"; do wait $p || rc=1; done
   stopchk; [ $rc = 0 ] || die "$n 작업 실패: $(cd $c && ls *.failed 2>/dev/null | tr '\n' ' ')(로그 $LG/$n.*.log)"
@@ -88,17 +92,21 @@ if ! done_ head; then
 fi
 
 # ---- 4) SFT
+# 저장 도중 끊기면 latest 없이 latest.tmp/latest.old 만 남을 수 있다. 그대로 두면 처음부터 다시 학습해 덮어쓰므로 멈추고 사람이 본다.
+broken_latest(){ local x; [ -f $1/latest/trainer_state.pt ] && return 1; for x in latest.tmp latest.old best; do [ -e $1/$x ] && { log "[주의] $1: latest 가 없는데 $x 가 있다 → 처음부터 다시 하지 않고 멈춤. 온전한 쪽을 latest 로 옮긴 뒤 다시 실행"; return 0; }; done; return 1; }
 sft_stage(){ local f=$1 gpus=$2 port=$3 k=$4 ep=$5 prev=$6 o=$R/sft_fold$1_s$4 l=$LG/sft_$1_s$4.log try=0 res="" from x
   [ -f $o/final_ema/adapter_model.safetensors ] && { log "SFT $f 단계 $k 이미 끝"; return 0; }
   if [ $k = 1 ]; then x=(--head_init $R/head_fold$f/best.pt); else x=(--stage_from $prev); fi
   [ $NO_GRAD_CKPT = 1 ] && x+=(--no_grad_ckpt --max_vram_gb 130)
+  broken_latest $o && return 1
   [ -f $o/latest/trainer_state.pt ] && res="--resume"
   while :; do
     touch $l; from=$(( $(wc -l < $l) + 1 )); log "SFT $f 단계 $k ($ep 에폭) GPU $gpus ${res:-새로}"
     CUDA_VISIBLE_DEVICES=$gpus $PY -m torch.distributed.run --nproc_per_node 2 --master_port $port $C/run_sft_v4hs2_b2d.py --fold $f \
-      --base $BASE${f}_qa "${SFT_ARGS[@]}" --epochs $ep --save_every 50 --holdout_every $HOLDOUT_EVERY --out $o "${x[@]}" $res >> $l 2>&1 && return 0
+      --base $BASE${f}_qa "${SFT_ARGS[@]}" --epochs $ep --save_every 50 --holdout_every $HOLDOUT_EVERY --out $o "${x[@]}" $res >> $l 2>&1 8>&- 9>&- && return 0
     grep -qE "비유한|FloatingPointError" <(tail -n +$from $l) && { log "SFT $f 단계 $k: 비유한 → 멈춤($l)"; return 1; }
     try=$((try + 1)); [ $try -ge 2 ] && return 1; [ -f $R/STOP ] && return 3
+    broken_latest $o && return 1
     res=""; [ -f $o/latest/trainer_state.pt ] && res="--resume"; log "SFT $f 단계 $k 실패 → 60 s 뒤 한 번 다시"; sleep 60
   done; }
 fold_chain(){ local f=$1 gpus=$2 port=$3 prev="" k=0 ep
