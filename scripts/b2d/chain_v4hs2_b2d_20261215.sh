@@ -10,7 +10,7 @@
 #     cache    보류(τ) + 2 Hz 키프레임 train+val 49,929(2-fold 교차), GPU 4 장 × PPG 프로세스
 #     check    캐시 전수 검사 + 교사별 색인 합치기(CPU)
 #     tau      fold 별 τ(CPU)
-#   시작 조건: WAIT_FILE(기본 results/NUSC_EVAL_DONE = nuScenes 파이프라인 끝) 대기(""면 안 기다림), 그다음 NAVSIM 체인과 함께 쓰는 잠금 results/.gpu_chain.lock. 그 뒤 GPU 단계마다 빈 메모리 ≥ NEED_MB.
+#   시작 조건: WAIT_FILE(기본 results/NAVSIM_EVAL_DONE = NAVSIM 채점까지 끝. NAVSIM 이 실패하면 끼어들지 않고 계속 기다린다) 대기(""면 안 기다림), 그다음 NAVSIM 체인과 함께 쓰는 잠금 results/.gpu_chain.lock. 그 뒤 GPU 단계마다 빈 메모리 ≥ NEED_MB.
 #   중지: touch $R/STOP(새 단계·새 작업을 시작하지 않음). 실패: $R/FAIL(이유) 후 종료 — 원인을 고친 뒤 FAIL 을 지우고 다시 실행.
 #   SFT 는 기반 오류면 latest 에서 한 번 자동 재개, 비유한(NaN)이면 다시 하지 않고 멈춘다. 실행 중 이 파일을 고치지 않는다.
 #   설정(환경 변수): GPUS=0,1,2,3  NO_GRAD_CKPT=0|1  PPG=2(GPU 당 프로세스: 특징·캐시)
@@ -24,7 +24,7 @@ R=${R:-results/teacher_v4hs2_b2d}; LG=$R/logs; MK=$R/markers; T=data/vla_teacher
 BASE=results/vla_teacher/b2d/b2d_merged_fold; CR=data/bench2drive
 IFS=, read -r -a GP <<< "${GPUS:-0,1,2,3}"; NG=${#GP[@]}
 NO_GRAD_CKPT=${NO_GRAD_CKPT:-0}; PPG=${PPG:-2}
-NEED_MB=${NEED_MB:-100000}; WAIT_FILE=${WAIT_FILE-results/NUSC_EVAL_DONE}; HOLDOUT_EVERY=1000   # 에폭 중간 한 번 + 에폭 끝. 에폭 끝(A 1,377 배수, B 1,391 배수)과 131 갱신 이상 떨어진다(1–4 에폭)
+NEED_MB=${NEED_MB:-100000}; WAIT_FILE=${WAIT_FILE-results/NAVSIM_EVAL_DONE}; HOLDOUT_EVERY=1000   # 에폭 중간 한 번 + 에폭 끝. 에폭 끝(A 1,377 배수, B 1,391 배수)과 131 갱신 이상 떨어진다(1–4 에폭)
 CSH=12                                                                                        # 캐시 조각 수(교사마다)
 mkdir -p $LG $MK
 log(){ echo "[$(date '+%F %T')] $*" | tee -a $R/chain.log; }
