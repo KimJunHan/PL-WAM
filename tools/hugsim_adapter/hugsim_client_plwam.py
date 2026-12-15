@@ -27,6 +27,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 
+Z_UP = np.array([[1.0, 0, 0, 0], [0, 0, 1, 0], [0, -1, 0, 0], [0, 0, 0, 1]])   # 수정(2026-12-15): HUGSIM 세계(x 오른쪽, y 아래, z 앞) → nuScenes 처럼 z 위
 STEP_S = 0.25          # HUGSIM configs/sim/kinematic.yaml dt
 PREV_S = 1.0           # 학습 이전 프레임 간격
 DRIVE_CAMS = ("CAM_FRONT", "CAM_FRONT_RIGHT", "CAM_FRONT_LEFT", "CAM_BACK", "CAM_BACK_LEFT", "CAM_BACK_RIGHT")  # nuScenes info 카메라 순서
@@ -135,7 +136,7 @@ class DrivingModel:
             names.append(f"hugsim/{cam}/{step:05d}.jpg")                                    # StashTeacherCamNusc 가 폴더 이름으로 카메라를 찾는다
         cmd = np.zeros(3, np.float32); cmd[int(info["command"])] = 1.0
         d = dict(token=f"hugsim_{step:05d}", frame_token=f"hugsim_{step:05d}", scene_token="hugsim", sample_idx=step,
-                 timestamp=float(info["timestamp"]), lidar2global=geo["L"], img=imgs, img_filename=names,
+                 timestamp=float(info["timestamp"]), lidar2global=Z_UP @ geo["L"], img=imgs, img_filename=names,
                  img_shape=(900, 1600, 3, 6), ori_shape=(900, 1600, 3, 6), pad_shape=(900, 1600, 3, 6), scale_factor=1.0,
                  lidar2img=l2i, cam_intrinsic=intr, aug_config=self.aug, ego_status=ego_status,
                  ego_status_mask=np.isfinite(ego_status).astype(np.float32), gt_ego_fut_cmd=cmd)
@@ -155,10 +156,14 @@ class DrivingModel:
         return np.asarray(b[self.plan_key].cpu().numpy(), np.float64).reshape(6, 2)
 
 
-def nusc_ego_status(v, a, w):
-    """nuScenes info ego_status 10 값(nuscenes_converter.get_ego_status: 가속 xyz, 각속도 xyz, 속도 xyz, 조향각)을 HUGSIM 상태로.
-    nuScenes 자차 좌표 x 앞. 조향각(핸들각, 왼쪽 +)은 HUGSIM 바퀴각과 단위가 달라 NaN(→ 마스크 0)."""
-    return np.array([a, 0.0, 9.8, 0.0, 0.0, w, v, 0.0, 0.0, np.nan], np.float32)
+STEER_RATIO = 14.81   # 수정(2026-12-15): nuScenes train(속도 > 3 m/s) 핸들각 = 14.81 × arctan(2.7·요레이트/속도), 상관 0.998
+
+
+def nusc_ego_status(v, a, w, steer):
+    """nuScenes info ego_status 10 값(nuscenes_converter.get_ego_status: 가속 xyz, 각속도 xyz, 속도 xyz, 핸들각)을 HUGSIM 상태로. 자차 x 앞, 왼쪽 +.
+    횡가속 = v·w. 핸들각 = STEER_RATIO × 바퀴각(HUGSIM 바퀴각은 오른쪽 + 라 부호를 바꾼다). 수정(2026-12-15): 전에는 핸들각을 NaN 으로 넣었는데,
+    자차 궤적 생성(c2rp_decoder._cond)이 마스크 없이 10 값을 그대로 읽어 계획 전체가 NaN 이 됐다."""
+    return np.array([a, v * w, 9.8, 0.0, 0.0, w, v, 0.0, 0.0, -STEER_RATIO * steer], np.float32)
 
 
 class Client:
@@ -172,6 +177,9 @@ class Client:
         self.drive = None
         if a.planner == "drive":
             self.drive = DrivingModel(a.drive_config, a.drive_ckpt, a.plan_key, json.loads(a.drive_opts) if a.drive_opts else None)
+            import online_geom_nusc as OG   # 수정(2026-12-15): 주행 모델의 기하 사전을 실시간 계산
+            self.OG = OG; self.geom = OG.OnlineGeom(a.geom_model, a.cond, a.city); self.feed = OG.GeomFeed(self.drive.model.module, a.geom_calib)
+            self.tau = a.tau if a.tau is not None else float(json.load(open(a.tau_json))["tau"])
         self.load_s = time.time() - t0
         self.hist = collections.OrderedDict()   # 틱 → (rgb, geo, t)
         self.k_prev = int(round(PREV_S / STEP_S))   # 4
@@ -202,7 +210,14 @@ class Client:
         qwen = self.to_driving_input(H_ctx, Q_reg)
         tm["drive_in_shape"] = [list(x.shape) for x in qwen]
         if self.drive is not None:
-            data = self.drive.build_input(obs, info, geo, step, qwen, nusc_ego_status(max(v, 0.0), acc, w))
+            Lz = Z_UP @ geo["L"]; es = nusc_ego_status(max(v, 0.0), acc, w, float(info["ego_steer"]))
+            if Lz[2, 2] < 0.9:
+                raise RuntimeError(f"라이다 z 축이 위가 아니다 {Lz[2, :3]}")
+            o, ok, c10, _, vel = self.OG.BG.select(self.vlm.decoded, self.tau)
+            g = self.geom.step(o, ok, c10, vel, Lz[:3, :3], Lz[:3, 3], round(tm["sim_t"] * 1e6), float(np.linalg.norm(es[6:8])), phase=step % 2)
+            self.feed.put(f"hugsim_{step:05d}", g)
+            tm.update(n_geom=int(ok.sum()), geom_conf=np.round(g["obj_conf"][0], 3).tolist(), geom_prior_ms=(time.perf_counter() - t1) * 1e3)
+            data = self.drive.build_input(obs, info, geo, step, qwen, es)
             t2 = time.perf_counter()
             traj = self.drive.plan(data)
             if self.vlm.dev.type == "cuda":
@@ -210,6 +225,8 @@ class Client:
             tm.update(drive_prep_ms=(t2 - t1) * 1e3, drive_fwd_ms=(time.perf_counter() - t2) * 1e3)
         else:
             traj = np.stack([np.zeros(6), self.a.const_speed * 0.5 * np.arange(1, 7)], 1)
+        if not np.isfinite(traj).all():
+            raise FloatingPointError(f"계획이 유한하지 않다(틱 {step})")   # 조용히 넘기지 않는다
         tm["client_total_ms"] = (time.perf_counter() - t0) * 1e3
         if self.vlm.dev.type == "cuda":
             tm["gpu_max_alloc_gb"] = torch.cuda.max_memory_allocated() / 2 ** 30
@@ -247,6 +264,9 @@ def main():
     ap.add_argument("--drive_config", default=None, help="주행 모델 mmcv 설정(.py)")
     ap.add_argument("--drive_ckpt", default=None, help="주행 모델 체크포인트, 'random' = 무작위 가중치(배관 검사)")
     ap.add_argument("--drive_opts", default=None, help="cfg_options JSON")
+    ap.add_argument("--geom_model", help="online_geom_nusc.py fit 출력"); ap.add_argument("--geom_calib", help="calib_teacher_geom_nusc.json")
+    ap.add_argument("--tau_json", help="fold 의 tau_v4HS2_?.json"); ap.add_argument("--tau", type=float, default=None, help="배관 시험 전용")
+    ap.add_argument("--cond", choices=["day", "rain", "night"]); ap.add_argument("--city", choices=["boston", "singapore"])
     ap.add_argument("--plan_key", default="plan_temp_2hz")
     ap.add_argument("--const_speed", type=float, default=3.0)
     ap.add_argument("--wheelbase", type=float, default=2.7, help="HUGSIM kinematic.yaml Lr + Lf")
@@ -256,6 +276,8 @@ def main():
     a = ap.parse_args()
     if a.planner == "drive" and not (a.drive_config and a.drive_ckpt):
         raise SystemExit("--planner drive 는 --drive_config 와 --drive_ckpt 가 필요하다")
+    if a.planner == "drive" and not (a.geom_model and a.geom_calib and (a.tau_json or a.tau is not None) and a.cond and a.city):
+        raise SystemExit("--planner drive 는 --geom_model --geom_calib --tau_json --cond --city 가 필요하다")
     out = Path(a.output); out.mkdir(parents=True, exist_ok=True)
     log = open(out / "client_timing.jsonl", "w")
     cl = Client(a)

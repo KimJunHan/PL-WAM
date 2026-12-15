@@ -73,6 +73,9 @@ class PLWAMVLMOnline:
         import head_v4hs2 as M
         import laq_cache_layout as LY
         import sft_v4 as SV
+        import head_v4h as H
+        from extract_cache_v4h import decoded_array
+        self.H, self.decoded_array = H, decoded_array
         import common_v2 as C2
         from transformers import AutoProcessor, Qwen2VLForConditionalGeneration
         self.torch, self.M, self.LY, self.SV, self.C2 = torch, M, LY, SV, C2
@@ -149,6 +152,7 @@ class PLWAMVLMOnline:
             raise RuntimeError("context 텍스트 구간이 user 문장과 다르다")
         H_ctx = h[0][ctx_pos].float()
         Q_reg = outs[-1]["q"][0].float()
+        self.decoded = self.decoded_array(self.H.decode(outs, 0))   # 수정(2026-12-15): (300, 23) 캐시 reghead decoded 와 같은 함수 → 기하 사전 입력
         if not (bool(torch.isfinite(H_ctx).all()) and bool(torch.isfinite(Q_reg).all())):
             raise FloatingPointError("비유한 H_ctx / Q_reg")
         tm.update(prefix_ms=(t2 - t1) * 1e3, head_ms=(t3 - t2) * 1e3, seq_len=int(ids.shape[1]), user_tokens=int(ub - ua),

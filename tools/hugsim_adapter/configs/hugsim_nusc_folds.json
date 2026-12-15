@@ -1,0 +1,116 @@
+{
+ "scene-0010": {
+  "fold": "A",
+  "split": "train",
+  "cond": "day",
+  "city": "singapore"
+ },
+ "scene-0013": {
+  "fold": "B",
+  "split": "val",
+  "cond": "day",
+  "city": "singapore"
+ },
+ "scene-0038": {
+  "fold": "A",
+  "split": "val",
+  "cond": "day",
+  "city": "singapore"
+ },
+ "scene-0041": {
+  "fold": "B",
+  "split": "train",
+  "cond": "day",
+  "city": "singapore"
+ },
+ "scene-0051": {
+  "fold": "A",
+  "split": "train",
+  "cond": "day",
+  "city": "singapore"
+ },
+ "scene-0062": {
+  "fold": "A",
+  "split": "train",
+  "cond": "day",
+  "city": "boston"
+ },
+ "scene-0064": {
+  "fold": "A",
+  "split": "train",
+  "cond": "day",
+  "city": "boston"
+ },
+ "scene-0071": {
+  "fold": "B",
+  "split": "train",
+  "cond": "day",
+  "city": "boston"
+ },
+ "scene-0138": {
+  "fold": "A",
+  "split": "train",
+  "cond": "day",
+  "city": "singapore"
+ },
+ "scene-0166": {
+  "fold": "A",
+  "split": "train",
+  "cond": "day",
+  "city": "boston"
+ },
+ "scene-0167": {
+  "fold": "A",
+  "split": "train",
+  "cond": "day",
+  "city": "boston"
+ },
+ "scene-0254": {
+  "fold": "B",
+  "split": "train",
+  "cond": "day",
+  "city": "boston"
+ },
+ "scene-0383": {
+  "fold": "A",
+  "split": "train",
+  "cond": "day",
+  "city": "singapore"
+ },
+ "scene-0411": {
+  "fold": "A",
+  "split": "train",
+  "cond": "day",
+  "city": "singapore"
+ },
+ "scene-0418": {
+  "fold": "A",
+  "split": "train",
+  "cond": "day",
+  "city": "singapore"
+ },
+ "scene-0528": {
+  "fold": "B",
+  "split": "train",
+  "cond": "day",
+  "city": "boston"
+ },
+ "scene-0661": {
+  "fold": "A",
+  "split": "train",
+  "cond": "day",
+  "city": "boston"
+ },
+ "scene-0920": {
+  "fold": "A",
+  "split": "val",
+  "cond": "day",
+  "city": "singapore"
+ },
+ "scene-0930": {
+  "fold": "B",
+  "split": "val",
+  "cond": "day",
+  "city": "singapore"
+ }
+}
