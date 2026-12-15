@@ -1,5 +1,5 @@
 {
   "_comment": "에폭 수는 이 파일 한 곳에서만 바꾼다. 바꾼 뒤 PYTHONPATH=. python tools/b2d_v4hs2/make_configs.py 를 실행하면 반복 수·저장 간격·EMA 값이 같이 계산된다(사슬도 시작할 때 다시 만든다). 학습을 시작한 뒤에는 바꾸지 않는다.",
-  "stage1_epochs": 12,
-  "stage2_epochs": 6
+  "stage1_epochs": 6,
+  "stage2_epochs": 3
 }

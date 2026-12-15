@@ -4,6 +4,7 @@
 #     (1) 교사 로더 → LoadTeacherCacheB2DLightARH(context + reghead)  (2) 영상·점 적재 바로 뒤 StashTeacherCamB2D  (3) Collect 에 teacher_l2i
 #     (4) qwen_token_attn RH(300×256)  (5) 학습형 지도 사전(B2D 4 류)  (6) 기하 사전 = reghead 에서 만든 npz
 #   반복 수 규칙(부모 config 머리말과 같은 식): step/에폭 = 234,769 // (GPU 4 × 배치), EMA 창 5,000·ramp 2,000 을 총 step / 43,900 으로 늘림, 예열 500 step.
+#   MCMC 정답 미세조정·GRPO: 부모의 8,803 step(= 원래 2 단계 6 에폭 44,016 step 의 0.2. 2 단계 에폭을 바꿔도 따라 바뀌지 않는다) 레시피 그대로. 학습은 4 × 8 × 누적 1, GRPO 의 모델 config 는 부모처럼 스트림 그룹 4.
 #   실행: PYTHONPATH=. python tools/b2d_v4hs2/make_configs.py [--check]
 import argparse
 import copy
@@ -18,7 +19,9 @@ SCHED = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schedule.json"
 CACHE = "data/bench2drive/laq_cache_v4hs2"
 GEOM = "results/b2d_pipeline_v4hs2/geom"
 EGO = "data/infos/b2d_v4hs2_20261215"
+MCMC = "results/b2d_pipeline_v4hs2/mcmc/targets_mcmc.npz"
 NGPU, N_TRAIN = 4, 234769
+SFT_STEPS = 8803                     # 부모 config 의 optimizer step 수(35,212 // 누적 4). files() 가 부모와 대조
 LOADER = dict(type="LoadTeacherCacheB2DLightARH", cache_root=CACHE, folders=["context"], hidden_dim=1536, expect_lens=None,
               meta_expect=dict(context=dict(prompt_mode="B", cache_option="inference_light_A", constrained_decoding="none_prefix_only_A",
                                             teacher_version="v4HS2", dataset="bench2drive")), keyframe_stride=5)
@@ -136,8 +139,60 @@ _base_ = ["../c2_final_20261206/test.py"]
     num_stream_groups=1,
 {SHARED})))
 data = dict(num_stream_groups=1,
+    train=dict(ego_input_file="{EGO}/b2d_ego_input_train.pkl"),        # train 분할 덤프(MCMC 정답)가 이 값을 읽는다
     val=dict(ego_input_file="{EGO}/b2d_ego_input_val.pkl", pipeline={pf(pt)}),
     test=dict(ego_input_file="{EGO}/b2d_ego_input_val.pkl", pipeline={pf(pt)}))
+'''
+    p = parent("sft_mcmc.py"); tr = p.data.train.pipeline; pt = conv(parent("test.py").data.test.pipeline); acc = p.optimizer_config.cumulative_iters
+    ema = dict(decay=round(1.0 - 43900.0 / (5000.0 * SFT_STEPS), 6), ramp_steps=round(2000 * SFT_STEPS / 43900)); h = p.custom_hooks[0]
+    if (p.runner.max_iters, acc, p.data.samples_per_gpu, p.data.num_stream_groups) != (SFT_STEPS * 4, 4, 8, 4) or (h.decay, h.ramp_steps) != (ema["decay"], ema["ramp_steps"]):
+        raise SystemExit("부모 sft_mcmc.py 의 반복 수·배치·EMA 가 바뀌었다")
+    F["sft_mcmc.py"] = f'''# 생성 파일 — tools/b2d_v4hs2/make_configs.py. 직접 고치지 않는다. MCMC 정답 미세조정의 모델·자료 config(GRPO 의 --model-config 로도 쓴다).
+#   부모 = ../c2_final_20261206/sft_mcmc.py(GPU 1 장, 8 × 누적 4 = 스트림 그룹 4, lr 2e-5 고정, 35,212 회 = 8,803 step). 실제 미세조정은 ./sft_mcmc_ddp4.py 로 한다.
+#   목표 = 이 사슬 2 단계 EMA 의 train 덤프에서 만든 MCMC 정답.
+_base_ = ["../c2_final_20261206/sft_mcmc.py"]
+{IMPORTS}model = dict(qwen_cache_dir="{CACHE}", head=dict(onedecoder_head=dict(
+    type="SparseOneDecoderDNC2RPEB2D_LM",
+{SHARED})))
+load_from = "./results/hipad_b2d_c2final_v4hs2_stage2_final_ema.pth"
+run_name = "hipad_b2d_c2final_v4hs2_stage3_sft_mcmc"
+evaluation = dict(jsonfile_prefix="evaluation/hipad_b2d_c2final_v4hs2_stage3_sft_mcmc")
+data = dict(
+    train=dict(ego_input_file="{EGO}/b2d_ego_input_train.pkl", plan_sft_target_file="{MCMC}", pipeline={pf(conv(tr))}),
+    val=dict(ego_input_file="{EGO}/b2d_ego_input_val.pkl", pipeline={pf(pt)}),
+    test=dict(ego_input_file="{EGO}/b2d_ego_input_val.pkl", pipeline={pf(pt)}))
+'''
+    F["sft_mcmc_ddp4.py"] = f'''# 생성 파일 — tools/b2d_v4hs2/make_configs.py. 직접 고치지 않는다. MCMC 정답 미세조정(GPU 4 장).
+#   ./sft_mcmc.py 와 step 당 표본(32)·step 수(8,803)·lr·EMA 가 같다: 1 × 8 × 누적 4 → 4 × 8 × 누적 1. 1·2 단계를 4 장으로 바꾼 것과 같은 규칙.
+_base_ = ["./sft_mcmc.py"]
+num_gpus, batch_size, cumulative_iters = {NGPU}, 8, 1
+num_stream_groups = 1
+max_iters = {SFT_STEPS}
+optimizer_config = dict(cumulative_iters=1)
+runner = dict(max_iters={SFT_STEPS})
+checkpoint_config = dict(interval=2200)
+evaluation = dict(interval={SFT_STEPS * 10})
+custom_hooks = [dict(type="EMASidecarHook", decay={ema["decay"]}, ramp_steps={ema["ramp_steps"]}, update_every=1, max_keep=3, priority="ABOVE_NORMAL")]
+seed_rank_offset = True
+backbone_cp_non_reentrant = True
+model = dict(head=dict(onedecoder_head=dict(num_stream_groups=1)))
+data = dict(num_stream_groups=1, train=dict(pipeline={pf(conv(tr, True))}))
+run_name = "hipad_b2d_c2final_v4hs2_stage3_sft_mcmc_ddp4"
+'''
+    head = "# 생성 파일 — tools/b2d_v4hs2/make_configs.py. 직접 고치지 않는다. "
+    F["grpo_s0.py"] = head + '''GRPO(시드 0) — 값은 configs/grpo_unified/b2d_s0.py(공통 + b2d_base) 그대로: 3,000 step, 8 × 누적 4, lr 1e-5.
+#   모델 config = ./sft_mcmc.py, 실행 = tools/b2d_v4hs2/grpo_entry.py train.
+_base_ = ["../../grpo_unified/b2d_s0.py"]
+'''
+    F["grpo_s0_gt.py"] = head + '''GRPO 앞의 MCMC 미세조정을 끈 경우(사슬 MCMC=0)에만 쓴다.
+#   MCMC 정답이 없으므로 모방 항의 목표만 사람 궤적으로 바꾼다. 나머지는 ./grpo_s0.py 와 같다.
+_base_ = ["./grpo_s0.py"]
+grpo = dict(bc_target="gt")
+'''
+    F["grpo_gate.py"] = head + '''GRPO 시작 모델의 기준값(정지율·진행 비율)과 기준 궤적 덤프 전용(기울기 없음).
+#   통일판 학습 루프에는 이 기능이 없어 tools/b2d/grpo/train_loop.py --gate-dump 를 쓴다. 모방 항을 계산하지 않으므로 목표는 사람 궤적으로 둔다(정답 파일 불필요).
+_base_ = ["../v2_teacher/grpo/grpo_base.py"]
+grpo = dict(bc_target="gt")
 '''
     return F
 

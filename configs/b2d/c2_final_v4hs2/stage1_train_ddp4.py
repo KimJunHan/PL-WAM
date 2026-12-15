@@ -3,15 +3,15 @@
 #   4 × 16 × 누적 1 = 64 표본/step — step 당 표본·독립 시퀀스 수가 같고 GPU 별 BN 배치(16)도 같다. 1 장 판과 다른 점: rank 별 증강 난수, BN 이동 통계는 rank 0.
 _base_ = ["../c2_final_20261206/stage1_train_ddp1.py"]
 custom_imports = dict(imports=["tools.b2d_v4hs2.register"], allow_failed_imports=False)
-num_gpus, batch_size, cumulative_iters, num_epochs = 4, 16, 1, 12
+num_gpus, batch_size, cumulative_iters, num_epochs = 4, 16, 1, 6
 num_stream_groups = 1
 num_iters_per_epoch = 3668
 optimizer_config = dict(cumulative_iters=1)
 lr_config = dict(warmup_iters=500)
-runner = dict(max_iters=44016)
+runner = dict(max_iters=22008)
 checkpoint_config = dict(interval=917)
-evaluation = dict(interval=88032)
-custom_hooks = [dict(type="EMASidecarHook", decay=0.999801, ramp_steps=2005, update_every=1, max_keep=3, priority="ABOVE_NORMAL")]
+evaluation = dict(interval=44016)
+custom_hooks = [dict(type="EMASidecarHook", decay=0.999601, ramp_steps=1003, update_every=1, max_keep=3, priority="ABOVE_NORMAL")]
 seed_rank_offset = True
 backbone_cp_non_reentrant = True
 model = dict(qwen_cache_dir="data/bench2drive/laq_cache_v4hs2", head=dict(onedecoder_head=dict(

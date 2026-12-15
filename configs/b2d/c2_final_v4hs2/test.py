@@ -10,6 +10,7 @@ model = dict(qwen_cache_dir="data/bench2drive/laq_cache_v4hs2", head=dict(onedec
     lang_map=dict(in_dim=1536, d=256, layers=2, heads=8, k=2, w_occ=1.0, w_dir=1.0),
 )))
 data = dict(num_stream_groups=1,
+    train=dict(ego_input_file="data/infos/b2d_v4hs2_20261215/b2d_ego_input_train.pkl"),        # train 분할 덤프(MCMC 정답)가 이 값을 읽는다
     val=dict(ego_input_file="data/infos/b2d_v4hs2_20261215/b2d_ego_input_val.pkl", pipeline=[{'type': 'LoadMultiViewImageFromFiles', 'to_float32': True},
  {'type': 'StashTeacherCamB2D'},
  {'type': 'ResizeCropFlipImage'},
