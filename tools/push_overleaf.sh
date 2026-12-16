@@ -35,7 +35,7 @@ git diff --cached --stat | tail -12
 if git diff --cached --quiet; then echo "변경 없음 — 이미 최신. 종료"; exit 0; fi
 
 echo "[5/5] 커밋·푸시"
-git -c user.name="Junhan Kim" -c user.email="kimjunhan1605@gmail.com" \
+git -c user.name="Junhan Kim" -c user.email="$(git log -1 --format=%ae)" \
     commit -q -m "${OVERLEAF_MSG:-Sync IV draft ($(date +%Y-%m-%d))}"  # 수정(2026-10-12): 고정 문구(896x448)가 현 모델과 달라 메시지를 인자로
 git push 2>&1 | RED | tail -3
 echo "완료 — Overleaf 에서 xelatex 컴파일 후 6쪽 유지 여부를 확인하세요."

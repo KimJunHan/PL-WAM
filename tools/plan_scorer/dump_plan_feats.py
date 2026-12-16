@@ -212,6 +212,33 @@ def main():
         hooks.append(pr.register_forward_hook(
             lambda mod, inp, out, k=k: calls.append(("reg", k, out[0].detach().float()))))
 
+    # 수정(2026-12-16): 미래 점유 재채점(_rescore_occ)은 plan_cls_branch 뒤, 최종 확률 앞에서 logit 을 바꾼다 → 검사 (b) 는
+    #   '훅 logit == 재채점 입력' 과 'softmax(재채점 출력) == plan_mode_probs' 로 나눠 본다. 저장하는 raw_logits 는 종전대로 재채점 전 값.
+    if getattr(dec, "lam_occ", 0) > 0 and hasattr(dec, "_rescore_occ"):
+        _occ = dec._rescore_occ
+
+        def _occ_rec(plan_output):
+            pre = plan_output["classification"][-1].detach().float().clone()
+            _occ(plan_output)
+            calls.append(("occ", pre, plan_output["classification"][-1].detach().float().clone()))
+        dec._rescore_occ = _occ_rec
+    #   물체 재채점(plan_decoder 의 box/splat)도 같은 방식으로 입력·출력을 기록한다.
+    pdecs = [m for m in list(det.modules()) if hasattr(m, "rescore_mode")] + \
+            [v for m in det.modules() for v in vars(m).values() if hasattr(v, "rescore_mode")]
+    pdecs = list({id(x): x for x in pdecs}.values())
+    if len(pdecs) != 1:
+        raise RuntimeError(f"계획 디코더 {len(pdecs)} 개(1 개여야 함)")
+    pdec = pdecs[0]
+    _rn = "rescore_splat" if pdec.rescore_mode == "splat" else "rescore"
+    _rs = getattr(pdec, _rn)
+
+    def _rs_rec(plan_cls, *args, **kw):
+        pre = plan_cls.detach().float().clone()
+        out = _rs(plan_cls, *args, **kw)
+        calls.append(("obj", pre, out[0].detach().float().clone()))
+        return out
+    setattr(pdec, _rn, _rs_rec)
+
     def bank_objs():
         return {n: getattr(dec, f"{n}_instance_bank_list")[0] for n in ("ego", "det", "map", "plan")
                 if n in dec.query_select}
@@ -270,7 +297,24 @@ def main():
             # (a)(b)(c) 텐서 위치 검사
             dm = float(np.abs(reg16 - modes).max())
             nz = probs > 0
-            sm = torch.softmax(torch.as_tensor(raw16[nz]), 0).numpy()
+            occ = [c for c in calls if c[0] == "occ"]
+            post16 = raw16
+            if getattr(dec, "lam_occ", 0) > 0:
+                if len(occ) != 1:
+                    raise RuntimeError(f"색인 {i}: 점유 재채점 호출 {len(occ)} 번(1 번이어야 함)")
+                d_in = float(np.abs(occ[0][1].view(C, M)[cmd].cpu().numpy() - raw16).max())
+                if d_in > 1e-4:
+                    raise RuntimeError(f"색인 {i}: 훅 logit 과 점유 재채점 입력이 다르다({d_in:.2e})")
+                post16 = occ[0][2].view(C, M)[cmd].cpu().numpy()
+            obj = [c for c in calls if c[0] == "obj"]
+            if len(obj) > 1:
+                raise RuntimeError(f"색인 {i}: 물체 재채점 호출 {len(obj)} 번(1 이하여야 함)")
+            if obj:
+                d_in = float(np.abs(obj[0][1].view(M).cpu().numpy() - post16).max())
+                if d_in > 1e-4:
+                    raise RuntimeError(f"색인 {i}: 물체 재채점 입력이 앞 단계 출력과 다르다({d_in:.2e})")
+                post16 = obj[0][2].view(M).cpu().numpy()
+            sm = torch.softmax(torch.as_tensor(post16[nz]), 0).numpy()
             dp = float(np.abs(sm - probs[nz] / probs[nz].sum()).max()) if nz.any() else 0.0
             sel = int(np.argmax(probs))
             if dm > 1e-3 or dp > 1e-4 or not nz.any() or np.abs(plan - modes[sel]).max() > 1e-6:
