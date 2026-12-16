@@ -1,143 +1,143 @@
-# NAVSIM 주행 모델 자동 실행 준비 (2026-12-15)
+# Preparation for the automated NAVSIM driving-model run (2026-12-15)
 
-NAVSIM 언어 모델 사슬(`scripts/navsim/chain_v4hs2_navsim_20261215.sh`)이 은닉 캐시를 다 쓰면 그 뒤를 이어 끝까지 도는 사슬이다. **준비만 했고 실행하지 않았다.** GPU 시험은 한 번도 하지 않았다.
+This chain takes over once the NAVSIM language-model chain (`scripts/navsim/chain_v4hs2_navsim_20261215.sh`) has finished writing the hidden-state cache, and runs through to the end. **It has only been prepared; it has not been run.** No GPU test has been performed at all.
 
-- 확인만: `DRY=1 bash scripts/navsim/post_vlm_v4hs2_20261215.sh`
-- 실행(승인 뒤): `setsid nohup bash scripts/navsim/post_vlm_v4hs2_20261215.sh > results/navsim_pipeline_v4hs2/chain.out 2>&1 < /dev/null &`
-- 2 단계 GPU 수: `STAGE2_GPUS=4`(기본) `|2|1`. 사전 점검 끄기: `PREFLIGHT=0`.
-- 멈추기: `touch results/navsim_pipeline_v4hs2/STOP` — 돌고 있는 단계는 마치고 새 단계를 시작하지 않는다.
-- 바로 끝내기: `kill $(cat results/navsim_pipeline_v4hs2/chain.pid)` — 자식 프로세스까지 모두 끝낸다. 다시 실행하면 이어서 한다.
-- 실패하면 `PIPE_FAIL`(이유)을 쓰고 멈춘다. 고친 뒤 그 파일을 치우고 다시 실행하면 이어서 한다.
+- Check only: `DRY=1 bash scripts/navsim/post_vlm_v4hs2_20261215.sh`
+- Run (after approval): `setsid nohup bash scripts/navsim/post_vlm_v4hs2_20261215.sh > results/navsim_pipeline_v4hs2/chain.out 2>&1 < /dev/null &`
+- Number of GPUs for stage 2: `STAGE2_GPUS=4` (default) `|2|1`. Disable the preflight check: `PREFLIGHT=0`.
+- Stop: `touch results/navsim_pipeline_v4hs2/STOP` — the running stage is completed and no new stage is started.
+- Terminate immediately: `kill $(cat results/navsim_pipeline_v4hs2/chain.pid)` — terminates all child processes as well. Running it again resumes the work.
+- On failure the chain writes `PIPE_FAIL` (the reason) and stops. After fixing the problem, move that file away and run again to resume.
 
-## 다른 사슬과의 약속
+## Agreement with the other chains
 
-- 시작 조건은 둘이다. 먼저 navtrain 지표 캐시의 완료 표식을 기다리고, 그다음 `results/teacher_v4hs2_navsim/DONE` 을 10 초마다 본다. 둘 다 생긴 뒤에야 `results/.gpu_chain.lock`(fd 8)을 잡는다.
-- 지표 캐시가 완성되지 않았는데 만드는 프로세스가 세 번(약 2 분) 잇달아 보이지 않으면 `PIPE_FAIL` 을 쓰고 끝낸다.
-- GPU 를 쓰는 마지막 단계는 `seldump` 다. 끝나면 잠금을 놓는다(`GPU_PART_DONE`). 나머지는 CPU 만 쓴다.
-- 끝 표식: **`results/NAVSIM_EVAL_DONE`**. Bench2Drive 사슬(`scripts/b2d/chain_v4hs2_b2d_20261215.sh`)은 이 파일을 기다렸다가 시작한다. 그래서 잠금이 먼저 풀려도 채점이 끝날 때까지는 시작하지 않는다. 이 사슬이 실패하면 표식이 생기지 않으므로 계속 기다린다.
+- There are two start conditions. The chain first waits for the completion marker of the navtrain metric cache, and then checks `results/teacher_v4hs2_navsim/DONE` every 10 seconds. Only after both exist does it take `results/.gpu_chain.lock` (fd 8).
+- If the metric cache is not complete and the process building it is not found in three consecutive checks (about 2 minutes), the chain writes `PIPE_FAIL` and exits.
+- The last stage that uses a GPU is `seldump`. When it finishes, the lock is released (`GPU_PART_DONE`). The rest uses only the CPU.
+- End marker: **`results/NAVSIM_EVAL_DONE`**. The Bench2Drive chain (`scripts/b2d/chain_v4hs2_b2d_20261215.sh`) waits for this file before it starts. Therefore, even if the lock is released earlier, it does not start until scoring has finished. If this chain fails, the marker is never created, so the Bench2Drive chain keeps waiting.
 
-## 다시 실행할 때
+## Re-running
 
-작은 단계마다 입력의 서명을 `markers/<이름>.done` 에 적는다. 서명에는 앞 단계의 번호, 체크포인트, 설정과 그 부모 설정(GRPO 보상 가중치 포함), 코드가 들어간다.
+Each small step records the signature of its inputs in `markers/<name>.done`. The signature covers the number of the preceding step, the checkpoint, the config and its parent configs (including the GRPO reward weights), and the code.
 
-- 서명이 같으면 건너뛴다. 중간에 끊긴 단계는 서명이 같을 때만 이어서 한다.
-- 다르면 옛 산출물을 `<이름>.old_<시각>` 으로 옮기고 다시 한다. 앞 단계를 다시 하면 뒤 단계도 모두 다시 한다.
-- 긴 학습(stage1, stage2, sft, grpo)은 예외다. 앞 학습을 다시 하지 않았는데 서명이 달라졌으면 멈추고, 바뀐 파일을 알려 준다. 다시 학습하려면 `REDO_OK=1`, 결과에 영향 없는 변경이면 `KEEP="stage1"`(모든 단계는 `KEEP=all`)을 붙여 다시 실행한다. 바뀐 내용은 `changed.log` 에 남는다.
-- 사슬을 시작한 뒤에는 모델 코드를 고치지 않는 것이 좋다. 파일 이름이나 폴더에 `b2d` 가 들어간 코드는 서명에서 뺐다.
+- If the signature is the same, the step is skipped. A step interrupted midway is resumed only if the signature is the same.
+- If it differs, the old outputs are moved to `<name>.old_<time>` and the step is redone. If an earlier step is redone, all later steps are redone too.
+- Long training runs (stage1, stage2, sft, grpo) are the exception. If the signature has changed although no earlier training was redone, the chain stops and reports the changed files. To train again, re-run with `REDO_OK=1`; if the change does not affect the results, re-run with `KEEP="stage1"` (for all stages, `KEEP=all`). The changes are recorded in `changed.log`.
+- It is best not to modify the model code after the chain has started. Code with `b2d` in its file or folder name is excluded from the signature.
 
-## 단계와 파일
+## Stages and files
 
-| 단계 | 하는 일 | GPU |
+| Stage | What it does | GPU |
 |---|---|---|
-| geom | 캐시의 물체 예측 → 기하 사전 3 벌, 보정표 | CPU |
-| preflight | 진짜 캐시로 짧게 끝까지: 1·2 단계 30 회, 덤프, MCMC 정답, 미세조정 12 회, GRPO, 선택 덤프·채점 | 0–3 |
-| stage1 | 1 단계 43,551 갱신 | 0–3 |
-| stage2 | 1 단계 가중치의 적재 검사(새 키 152 개만 허용) → 2 단계 21,510 갱신 | 0–3(기본) / 0,1 / 0 |
-| mcmc | navtrain 덤프(12 구간 동시) → MCMC 정답 → 미세조정 25,812 회 | 0,2,3 → CPU → 3 |
-| grpo | 기준 덤프, σ_ref, GRPO 3,000 갱신 | 3 |
-| seldump | 선택 스택용 navtrain 덤프 75,210 창 + navtest·navhard 추론·덤프 | 0–3 |
-| select | 안전 필터·교체 판정기 다시 학습(navtrain 만), 보류 창 1 회 확인 | CPU |
-| eval | 안전 필터 → EC → 교체 판정 적용, 공식 EPDMS(선택 전·뒤), 점수 검사(행 수·중복·유한), 요약 | CPU |
+| geom | Object predictions in the cache → 3 sets of geometric priors, calibration table | CPU |
+| preflight | Short end-to-end run on the real cache: 30 iterations each of stages 1 and 2, dump, MCMC targets, 12 fine-tuning iterations, GRPO, selection dump and scoring | 0–3 |
+| stage1 | Stage 1, 43,551 updates | 0–3 |
+| stage2 | Load check of the stage 1 weights (only 152 new keys allowed) → stage 2, 21,510 updates | 0–3 (default) / 0,1 / 0 |
+| mcmc | navtrain dump (12 segments concurrently) → MCMC targets → 25,812 fine-tuning iterations | 0,2,3 → CPU → 3 |
+| grpo | Reference dump, σ_ref, GRPO 3,000 updates | 3 |
+| seldump | navtrain dump for the selection stack, 75,210 windows + navtest and navhard inference and dump | 0–3 |
+| select | Retrain the safety filter and the switch judge (navtrain only), 1 check on the held-out windows | CPU |
+| eval | Apply safety filter → EC → switch judge, official EPDMS (before and after selection), score checks (row count, duplicates, finiteness), summary | CPU |
 
-- 설정: `configs/navsim/c2_final_v4hs2/` — `tools/navsim/pipeline_v4hs2/make_configs.py` 가 만든다(직접 고치지 않음).
-- 도구: `tools/navsim/pipeline_v4hs2/`. 출력: `results/navsim_pipeline_v4hs2/`(요약 `summary_final.json`).
-- 지표 캐시: `datasets/navsim/exp/metric_cache_navtrain`. 다 되면 `.complete.json` 이 생기고, 사슬은 이것을 기다린다.
+- Configs: `configs/navsim/c2_final_v4hs2/` — generated by `tools/navsim/pipeline_v4hs2/make_configs.py` (not edited by hand).
+- Tools: `tools/navsim/pipeline_v4hs2/`. Output: `results/navsim_pipeline_v4hs2/` (summary `summary_final.json`).
+- Metric cache: `datasets/navsim/exp/metric_cache_navtrain`. `.complete.json` is created when it is complete, and the chain waits for this file.
 
-## 걸리는 시간
+## Time required
 
-**이 모델의 실측값은 없다.** 아래는 옛 기록에서 계산한 범위다. 사전 점검이 실제 속도를 재면(`preflight/run_*/*/*.log.json`) 이 표를 바꿔야 한다. 1 단계와 2 단계는 GPU 수에 비례해 빨라진다고 보았다.
+**There are no measurements for this model.** The values below are ranges calculated from old records. Once the preflight check has measured the actual speed (`preflight/run_*/*/*.log.json`), this table must be updated. Stages 1 and 2 are assumed to speed up in proportion to the number of GPUs.
 
-### (가) 지금 레시피 그대로
+### (a) Current recipe as is
 
-| 단계 | GPU·시간 | 벽시계(시간) | 근거 |
+| Stage | GPU-hours | Wall clock (hours) | Basis |
 |---|---|---|---|
-| geom | 0 | 0.1 미만 | 가짜 캐시 4,049 개 4.8 초(작업 8). 실제 디스크 읽기는 더 느릴 수 있음 |
-| preflight | 모름 | 모름 | 잰 적 없음 |
-| stage1 (279 만 표본, 18.3 에폭) | 38–105 | 9.5–26 (4 장) | ① |
-| stage2 (103 만 표본, 6.8 에폭) | 17–38 | **4.4–9.4 (4 장, 기본)** / 9–19 (2 장) / 17–38 (1 장) | ①② |
-| navtrain 덤프 | 4.1 | 1.4 (3 장) | ③ |
-| MCMC 정답 | 0 | 0.6 이하 | ④ |
-| 미세조정 (20.6 만 표본) | 3.5–7.5 | 3.5–7.5 (1 장) | ①② |
-| GRPO 기준 덤프 | 2.6–5.5 | 2.6–5.5 (1 장) | ①②, 프레임마다 한 번 방문한다고 봄 |
-| GRPO (14.4 만 표본) | 2.4–7.2 | 2.4–7.2 (1 장) | ①② + 채점 최대 2 시간(④) |
-| 선택·평가 덤프 (111,326 창) | 10–12 | 2.4–3 (4 장) | ③ |
-| 선택 덤프 채점 | 0 | 0.7(덤프와 일부 겹침) | 72,410 창 41 분(워커 48, 11-24) |
-| 선택 스택 학습 | 0 | 약 1 | 합성 1,269 창의 적재 75 초를 36,205 창으로 늘림 + 보류 약 0.2 |
-| 적용·공식 채점 | 0 | 약 1 | navtest 8–10 분 + navhard 15 분, 두 번(옛 기록) + 적용 |
-| **합계** | **77–179** | **29–63 (2 단계 4 장, 기본)** / 42–91 (2 단계 1 장) | 사전 점검 제외 |
+| geom | 0 | under 0.1 | 4,049 fake cache files in 4.8 s (8 workers). Reading from the real disk may be slower |
+| preflight | unknown | unknown | Never measured |
+| stage1 (2.79 M samples, 18.3 epochs) | 38–105 | 9.5–26 (4 GPUs) | ① |
+| stage2 (1.03 M samples, 6.8 epochs) | 17–38 | **4.4–9.4 (4 GPUs, default)** / 9–19 (2 GPUs) / 17–38 (1 GPU) | ①② |
+| navtrain dump | 4.1 | 1.4 (3 GPUs) | ③ |
+| MCMC targets | 0 | 0.6 or less | ④ |
+| Fine-tuning (206 k samples) | 3.5–7.5 | 3.5–7.5 (1 GPU) | ①② |
+| GRPO reference dump | 2.6–5.5 | 2.6–5.5 (1 GPU) | ①②, assuming each frame is visited once |
+| GRPO (144 k samples) | 2.4–7.2 | 2.4–7.2 (1 GPU) | ①② + scoring up to 2 hours (④) |
+| Selection and evaluation dumps (111,326 windows) | 10–12 | 2.4–3 (4 GPUs) | ③ |
+| Scoring of the selection dump | 0 | 0.7 (partly overlaps the dump) | 72,410 windows in 41 min (48 workers, 11-24) |
+| Selection-stack training | 0 | about 1 | 75 s to load 1,269 synthetic windows, scaled to 36,205 windows + about 0.2 for the held-out check |
+| Application and official scoring | 0 | about 1 | navtest 8–10 min + navhard 15 min, twice (old records) + application |
+| **Total** | **77–179** | **29–63 (stage 2 on 4 GPUs, default)** / 42–91 (stage 2 on 1 GPU) | Excluding the preflight check |
 
-① 아래쪽 값: nuScenes 옛 학습 기록(1 단계 2.168 초/16 표본, 2 단계 1.336 초/8 표본, RTX PRO 6000)에 화소 비 0.364(512×256×3 대 704×256×6)를 곱함. 1 단계 위쪽 값은 이 비를 곱하지 않은 것.
-② 위쪽 값: 옛 NAVSIM MCMC 미세조정 한 번이 추론·채점까지 7.5 시간(25,812 회, 배치 8) → 표본당 0.131 초 이하. 지금 모델은 지도 사전·미래 점유가 더 있어 이보다 느릴 수 있다.
-③ 11-23 덤프: 45,213 창(창당 4 프레임)을 GPU 한 장·프로세스 4 개로 17,488 초 = 초당 10.3 프레임. 같은 날 다른 묶음은 초당 12.8 프레임.
-④ 도구 주석의 "16 후보 채점 +0.7 시간"(워커 16) = 초당 약 656 회 채점.
+① Lower value: old nuScenes training records (stage 1: 2.168 s/16 samples, stage 2: 1.336 s/8 samples, RTX PRO 6000) multiplied by the pixel ratio 0.364 (512×256×3 versus 704×256×6). The upper value for stage 1 is the one without this ratio applied.
+② Upper value: one old NAVSIM MCMC fine-tuning run took 7.5 hours including inference and scoring (25,812 iterations, batch 8) → at most 0.131 s per sample. The current model additionally has the map prior and future occupancy, so it may be slower than this.
+③ 11-23 dump: 45,213 windows (4 frames per window) on one GPU with 4 processes in 17,488 s = 10.3 frames per second. Another batch on the same day ran at 12.8 frames per second.
+④ "Scoring 16 candidates +0.7 hours" in a tool comment (16 workers) = about 656 scorings per second.
 
-### (나) 줄이는 안 — 데이터 전체·해상도 유지
+### (b) Options for reducing the time — keeping the full data and the resolution
 
-설정은 바꾸지 않았다. 정해 주면 생성기에서 반복 수·예열·저장 간격·EMA 를 함께 바꾼다. 성능 영향은 잰 적이 없다.
+The configs have not been changed. Once an option is chosen, the generator changes the iteration count, warmup, save interval and EMA together. The effect on performance has never been measured.
 
-| 안 | 바뀌는 것 | GPU·시간 | 벽시계에서 줄어드는 시간 |
+| Option | What changes | GPU-hours | Wall-clock hours saved |
 |---|---|---|---|
-| B. 1 단계 12 에폭 | 43,551 → 28,591 갱신 | 1 단계 25–69 | 3–9 |
-| C. 1 단계 9.1 에폭 | 43,551 → 21,776 갱신 | 1 단계 19–52 | 5–13 |
-| D. 2 단계 3.4 에폭 | 21,510 → 10,755 갱신 | 2 단계 9–19 | 2–5 |
-| C + D | | 전체 49–108 | 벽시계 22–46 |
+| B. Stage 1 at 12 epochs | 43,551 → 28,591 updates | stage 1: 25–69 | 3–9 |
+| C. Stage 1 at 9.1 epochs | 43,551 → 21,776 updates | stage 1: 19–52 | 5–13 |
+| D. Stage 2 at 3.4 epochs | 21,510 → 10,755 updates | stage 2: 9–19 | 2–5 |
+| C + D | | total 49–108 | wall clock 22–46 |
 
-2 단계를 GPU 4 장으로 도는 것은 이미 기본값이다. 학습량(48 표본 × 21,510 갱신)은 1 장과 같고, GPU 별 BN 배치만 8 → 12 로 다르다. 1 장으로 돌릴 때보다 13–28 시간 줄어든다.
+Running stage 2 on 4 GPUs is already the default. The amount of training (48 samples × 21,510 updates) is the same as on 1 GPU; only the per-GPU BN batch differs, 8 → 12. It takes 13–28 hours less than running on 1 GPU.
 
-### 같이 돌릴 수 있는 것
+### What can run in parallel
 
-- 앞 단계의 가중치를 다음 단계가 쓰므로 1 단계 → 2 단계 → 미세조정 → GRPO → 선택 덤프는 차례로만 된다.
-- 미세조정과 GRPO(약 9–20 시간)는 GPU 3 번만 쓴다. 0–2 번이 빈다. 지금은 잠금 하나를 선택 덤프까지 쥐고, B2D 는 NAVSIM 채점이 끝나야 시작하므로 이 시간을 못 쓴다. 쓰려면 잠금을 GPU 별로 나누고 B2D 의 시작 조건도 바꿔야 한다.
-- navtrain 덤프와 선택·평가 덤프는 이미 여러 GPU 로 나눠 돌린다.
-- 12-18 22:00 부터 12-25 끝까지 4 장은 약 680 GPU·시간이다. 이 안에 NAVSIM 언어 모델 학습·캐시, 이 사슬, Bench2Drive, HUGSIM 이 모두 들어가야 한다. 가장 큰 위험은 앞 사슬이다: `docs/navsim_v4hs2_port_20261215.md` 는 NAVSIM 언어 모델 학습을 nuScenes 속도로 약 6 일로 적었다.
+- Each stage uses the weights of the previous one, so stage 1 → stage 2 → fine-tuning → GRPO → selection dump can only run sequentially.
+- Fine-tuning and GRPO (about 9–20 hours) use only GPU 3. GPUs 0–2 are idle. At present a single lock is held until the selection dump, and B2D starts only after NAVSIM scoring has finished, so this time cannot be used. To use it, the lock would have to be split per GPU and the start condition of B2D changed as well.
+- The navtrain dump and the selection and evaluation dumps are already split across several GPUs.
+- From 12-18 22:00 to the end of 12-25, 4 GPUs provide about 680 GPU-hours. NAVSIM language-model training and caching, this chain, Bench2Drive and HUGSIM must all fit within this. The largest risk is the preceding chain: `docs/navsim_v4hs2_port_20261215.md` puts NAVSIM language-model training at about 6 days at the nuScenes speed.
 
-## 디스크
+## Disk
 
-| 것 | 크기 | 근거 |
+| Item | Size | Basis |
 |---|---|---|
-| navtrain 지표 캐시 | 약 42 GB | 무작위 1,200 개 485 MB |
-| 학습 중간 저장(1·2 단계, 미세조정, 사전 점검) | 약 20 GB | EMA 449 MB, 최근 3 개씩, 최적화 상태는 가중치의 2 배로 봄 |
-| navtest·navhard 전체 추론 결과 `results.pkl` | 약 24 GB | 200 프레임 66 MB(도구 주석). 채점 뒤에는 필요 없음 |
-| 선택·평가 덤프와 채점 | 약 10 GB | 창당 41 KB × 2(조각·합본) + 사슬 창 채점 61 KB |
+| navtrain metric cache | about 42 GB | 485 MB for 1,200 random entries |
+| Intermediate training checkpoints (stages 1 and 2, fine-tuning, preflight check) | about 20 GB | EMA 449 MB, latest 3 of each, optimizer state assumed to be 2 times the weights |
+| Full navtest and navhard inference results `results.pkl` | about 24 GB | 66 MB for 200 frames (tool comment). Not needed after scoring |
+| Selection and evaluation dumps and scores | about 10 GB | 41 KB per window × 2 (shards and merged file) + 61 KB of scores per chain window |
 
-합계 약 96 GB. 빈 공간은 9.8 TB 다. 은닉 캐시(약 1.44 TB)는 앞 사슬 몫이다.
+The total is about 96 GB. Free space is 9.8 TB. The hidden-state cache (about 1.44 TB) belongs to the preceding chain.
 
-## 끝나고 올릴 것(최소)
+## What to upload at the end (minimum)
 
-| 것 | 크기 |
+| Item | Size |
 |---|---|
-| `results/navsim_pipeline_v4hs2/grpo/run_s0/final_ema.pth` (최종 가중치) | 약 449 MB |
-| `select/heads_x/heads.pt`, `select/judge/judge.pkl` | 약 1 MB, 약 15 MB(합성 자료로 만든 파일 크기) |
-| `results/navsim_ec_consistency_20261123/select_s0/{chosen.json,learned_head.pkl}`, `rule_chosen.json` | 1 MB 안팎(이미 있는 파일) |
-| `geom/*.npz`, `calib_teacher_geom.json` | 약 60 MB(4,049 개 1.35 MB 에서 계산) |
-| `configs/navsim/c2_final_v4hs2/`, `eval/navhard/navhard_test.py`, `tools/navsim/pipeline_v4hs2/`, 사슬 스크립트 | 1 MB 미만 |
-| `eval/{navtest,navhard}/{top1,sf_ec_ag}/` 의 `navsim_pred.pkl`·채점 CSV·`score.log`, `summary_final.json`, `held_eval.json` | 약 10 MB |
+| `results/navsim_pipeline_v4hs2/grpo/run_s0/final_ema.pth` (final weights) | about 449 MB |
+| `select/heads_x/heads.pt`, `select/judge/judge.pkl` | about 1 MB, about 15 MB (size of the file built from synthetic data) |
+| `results/navsim_ec_consistency_20261123/select_s0/{chosen.json,learned_head.pkl}`, `rule_chosen.json` | around 1 MB (files that already exist) |
+| `geom/*.npz`, `calib_teacher_geom.json` | about 60 MB (calculated from 1.35 MB for 4,049 entries) |
+| `configs/navsim/c2_final_v4hs2/`, `eval/navhard/navhard_test.py`, `tools/navsim/pipeline_v4hs2/`, chain scripts | under 1 MB |
+| `navsim_pred.pkl`, scoring CSVs and `score.log` in `eval/{navtest,navhard}/{top1,sf_ec_ag}/`, `summary_final.json`, `held_eval.json` | about 10 MB |
 
-합계 약 0.55 GB. 다시 학습할 수 있게 하려면 2 단계·미세조정 EMA(각 449 MB)와 MCMC 정답도 올린다. 다시 추론하려면 은닉 캐시나 언어 모델 가중치가 있어야 하며, 이것은 앞 사슬이 올린다.
+The total is about 0.55 GB. To make retraining possible, the stage 2 and fine-tuning EMAs (449 MB each) and the MCMC targets are uploaded as well. Running inference again requires the hidden-state cache or the language-model weights, which the preceding chain uploads.
 
-## CPU 로 확인한 것
+## What was verified on the CPU
 
-- 설정 8 개 생성·읽기, 모델 만들기. navhard 설정 만들기.
-- 가짜 캐시(47 프레임)로 1 단계·2 단계·navtrain 시험 데이터 항목 읽기와 묶기. navtrain 152,495 프레임 전체로 GRPO 데이터셋·샘플러 만들기.
-- 1 단계, 2 단계(1 장·4 장 설정)의 순전파·손실·역전파. CUDA 전용 연산은 시험에서만 같은 식의 torch 구현으로 바꿨다. 값은 유한했다.
-- GRPO 진입점: 엄격 적재, 16 후보 순전파, 역전파.
-- 공식 채점기: navtest 12 프레임에 직진 궤적 → 12/12 유효, 평균 0.446.
-- 선택 스택: 합성 덤프로 학습·보류 확인·적용(수치는 의미 없음).
-- 사슬 흐름(가짜 도구): 처음부터 끝까지, 앞 단계를 다시 했을 때 새 점수가 나오는지, 29 곳의 실패와 이어 하기, TERM·SIGKILL, 지표 캐시가 없거나 만들던 프로세스가 죽은 경우, 잠금 대기와 해제, STOP, GRPO 조기 중단.
-- GRPO 채점 서버: 진짜 서버를 CPU 로 띄우고 부모를 SIGKILL 한 뒤 다시 시작 → 남은 서버를 정리하고 새 소켓으로 떴다.
-- 점수 검사: 정상 CSV 2 개는 통과, 망가뜨린 CSV 8 개(중복·누락·무효·비유한)는 모두 걸렸다.
+- Generating and reading the 8 configs, and building the model. Building the navhard config.
+- Reading and collating stage 1, stage 2 and navtrain test data items with a fake cache (47 frames). Building the GRPO dataset and sampler over all 152,495 navtrain frames.
+- Forward pass, loss and backward pass of stage 1 and stage 2 (1-GPU and 4-GPU configs). CUDA-only operations were replaced, in the test only, by torch implementations of the same formulas. The values were finite.
+- GRPO entry point: strict loading, forward pass with 16 candidates, backward pass.
+- Official scorer: straight-driving trajectories on 12 navtest frames → 12/12 valid, mean 0.446.
+- Selection stack: training, held-out check and application with a synthetic dump (the numbers are meaningless).
+- Chain flow (fake tools): start to finish, whether new scores are produced when an earlier stage is redone, failure and resumption at 29 points, TERM and SIGKILL, a missing metric cache or a dead process that was building it, waiting for and releasing the lock, STOP, early stopping of GRPO.
+- GRPO scoring server: the real server was started on the CPU, its parent was killed with SIGKILL, and it was started again → the leftover server was cleaned up and a new one came up on a new socket.
+- Score checks: 2 valid CSVs passed, and all 8 corrupted CSVs (duplicate, missing, invalid, non-finite) were caught.
 
-## GPU 에서 확인해야 하는 것
+## What must be verified on the GPU
 
-4 장 학습의 속도·메모리·혼합 정밀도 안정성, 결정적 커널을 쓴 덤프의 비트 일치, GRPO 채점 서버, 여러 프로세스를 한 GPU 에 올렸을 때의 메모리. 앞의 셋은 대부분 preflight 가 짧게 지나간다. navtest·navhard 전체 추론과 비트 일치 검사는 preflight 에 없다.
+Speed, memory and mixed-precision stability of 4-GPU training; bitwise agreement of dumps made with the deterministic kernel; the GRPO scoring server; and memory when several processes are placed on one GPU. Preflight briefly exercises most of the first three. Full navtest and navhard inference and the bitwise agreement check are not part of preflight.
 
-## 정할 것
+## Decisions to make
 
-1. **GRPO 보상 가중치.** 논문은 (EP, TTC, LK, HC, EC) = (5, 10, 2, 2, 5), 코드(`configs/grpo_unified/navsim_base.py`)는 **(5, 5, 2, 2, 2)** 다. 코드 값을 그대로 두었다. 논문 값은 옛 설정 `configs/navsim/v2_teacher/grpo_safe_20261116/grpo_base.py` 에 있다. 논문을 고치거나 코드를 고쳐야 한다.
-2. **GRPO 방식.** 지금 코드는 nuScenes·B2D 와 함께 쓰는 통일판이다. 논문에 적힌 차선 중심선 축, 측정한 시간 커널, PDM-Closed 안내, 연속 보상 항이 없다. 축별 책임 가중치도 없다(두 축 모두 1). TTC 실패는 시간 커널을 정하지 않는다 — 커널은 충돌·주행 영역 이탈·역주행·적신호가 처음 실패한 시점으로만 정한다. 논문 설명을 코드에 맞춰야 한다.
-3. **1 단계 총 배치.** 요청서는 32 라고 했지만 옛 설정은 GPU 2 장 × 32 = **64** 다. 43,551 갱신이 18.3 에폭이 되려면 64 가 맞아 4 × 16 = 64 로 했다. GPU 별 BN 배치는 32 → 16 이 된다.
-4. **2 단계 GPU 수.** 4 장이 기본이다(정해짐). 1·2 장 설정도 남아 있다.
-5. **시드 수.** 시드 0 하나만 돈다. 논문의 NAVSIM 값은 3 시드 평균이다.
-6. **다시 학습하지 않는 것.** EC 벌점 모델·λ 와 안전 필터 문턱(τ 0.2, δ 0.1)은 옛 값 그대로다. 안전 필터와 교체 판정기만 다시 학습한다.
-7. **교체 판정기.** 언어 특징이 없는 형태(`pcm_ag`)다.
-8. **기하 보정.** nuScenes 의 교차 적합 보정 대신 NAVSIM 방식(클래스 × 거리 표)을 쓴다. 선택 스택이 쓰는 로그는 보정에서 뺐다.
+1. **GRPO reward weights.** The thesis has (EP, TTC, LK, HC, EC) = (5, 10, 2, 2, 5), while the code (`configs/grpo_unified/navsim_base.py`) has **(5, 5, 2, 2, 2)**. The code values were left as they are. The thesis values are in the old config `configs/navsim/v2_teacher/grpo_safe_20261116/grpo_base.py`. Either the thesis or the code must be corrected.
+2. **GRPO method.** The current code is the unified version shared with nuScenes and B2D. It lacks the lane-centerline axis, the measured time kernel, the PDM-Closed guidance and the continuous reward terms described in the thesis. It also has no per-axis responsibility weights (both axes are 1). A TTC failure does not determine the time kernel — the kernel is determined only by the time of the first failure among collision, leaving the drivable area, driving in the wrong direction and running a red light. The description in the thesis must be aligned with the code.
+3. **Total batch of stage 1.** The request document said 32, but the old config is 2 GPUs × 32 = **64**. For 43,551 updates to equal 18.3 epochs, 64 is correct, so 4 × 16 = 64 was used. The per-GPU BN batch changes from 32 → 16.
+4. **Number of GPUs for stage 2.** 4 GPUs is the default (decided). The 1-GPU and 2-GPU configs remain available.
+5. **Number of seeds.** Only seed 0 is run. The NAVSIM values in the thesis are means over 3 seeds.
+6. **What is not retrained.** The EC penalty model and λ, and the safety-filter thresholds (τ 0.2, δ 0.1), keep their old values. Only the safety filter and the switch judge are retrained.
+7. **Switch judge.** The variant without language features (`pcm_ag`) is used.
+8. **Geometry calibration.** The NAVSIM method (a class × distance table) is used instead of the cross-fitted calibration of nuScenes. Logs used by the selection stack were excluded from the calibration.

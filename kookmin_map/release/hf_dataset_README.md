@@ -16,4 +16,4 @@ Built automatically from one drive of a Sonata DN8 test vehicle (VLP-32C, 6 came
 Raw sensor logs and camera images are not released (privacy). Code: see the GitHub repository.
 
 ## License
-CC BY 4.0 (see `LICENSE.md`). Map parts digitised with reference to VWorld (공간정보 오픈플랫폼 브이월드) — please keep the attribution.
+CC BY 4.0 (see `LICENSE.md`). Map parts digitised with reference to VWorld (Spatial Information Open Platform) — please keep the attribution.

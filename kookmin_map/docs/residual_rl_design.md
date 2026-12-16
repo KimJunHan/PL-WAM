@@ -1,50 +1,50 @@
-# 잔차 강화학습 설계 (기반 모델 + PID 위에 잔차)
+# Residual reinforcement learning design (residual on top of base model + PID)
 
-사용자 결정(2026-11-27): NMPC 없이 **PID 위의 잔차 RL**. 기반 모델(졸업논문 E2E 모델, 추후 전달)은 고정, 학습은 잔차 정책만.
-실행 틀: HiP-AD drive 모드와 같은 구조(모델 계획 → PID → CARLA 제어), 모델 자리만 교체.
+User decision (2026-11-27): **residual RL on top of PID**, without NMPC. The base model (the E2E model of the graduation thesis, to be delivered later) is frozen; only the residual policy is trained.
+Execution framework: same structure as the HiP-AD drive mode (model plan → PID → CARLA control), with only the model replaced.
 
-## 1. 제어 구조
+## 1. Control structure
 ```
-카메라 6대(소나타 구성) ─► 기반 모델(고정) ─► 계획 궤적·목표속도 ─► PID ─► u_base = (steer, throttle, brake)
-                                   │                                          │
-                                   └─► 관측 o ─► 잔차 정책 π_θ ─► Δu ──────────┴─► u = clip(u_base + α·Δu) ─► 안전 필터 ─► CARLA
+6 cameras (Sonata setup) ─► base model (frozen) ─► planned trajectory, target speed ─► PID ─► u_base = (steer, throttle, brake)
+                                     │                                                          │
+                                     └─► observation o ─► residual policy π_θ ─► Δu ────────────┴─► u = clip(u_base + α·Δu) ─► safety filter ─► CARLA
 ```
-- Δu = (Δsteer, Δacc) ∈ [−1, 1]², α = (0.15 rad 대응 조향비, 3 m/s²) 상한. throttle/brake 는 Δacc 를 가속도로 합친 뒤 다시 나눔.
-- α 는 학습 초기에 작게(0.3α) 시작해 늘림(커리큘럼) → 처음엔 기반 모델+PID 와 거의 같음(안전한 탐색).
-- **안전 필터**: 기존 SafetyLayer(AEB·차로유지)를 마지막에 두되, 개입하면 그 스텝에 패널티와 "개입" 플래그 → 정책이 필터에 기대지 않게.
+- Δu = (Δsteer, Δacc) ∈ [−1, 1]², with upper bound α = (steering ratio equivalent to 0.15 rad, 3 m/s²). throttle/brake are recomputed after adding Δacc as an acceleration.
+- α starts small (0.3α) at the beginning of training and is increased (curriculum) → at first the behaviour is almost the same as base model + PID (safe exploration).
+- **Safety filter**: the existing SafetyLayer (AEB, lane keeping) is placed last, but when it intervenes, that step receives a penalty and an "intervention" flag → the policy does not come to rely on the filter.
 
-## 2. 관측 o (모델 비의존 + 모델 출력)
-- ego: 속도, 가속도, 요레이트, 조향각, 직전 u_base·Δu
-- PID 내부: 횡·종 오차, 적분항 (PID 가 왜 그렇게 내는지 알게)
-- 모델 출력: 계획 웨이포인트 6–10개(ego 좌표), 목표속도, (가능하면) 검출 물체 상위 K=8개 [x, y, vx, vy, 길이, 폭, 클래스, 신뢰도]
-- 지도: 경로 중심선 앞 30 m 곡률·경사(국민대 경사로)
-- 정규화 후 MLP(2×256). 모델 잠재벡터를 쓸 수 있으면 선택 입력(고정, 학습 안 함).
+## 2. Observation o (model-independent + model output)
+- ego: speed, acceleration, yaw rate, steering angle, previous u_base and Δu
+- PID internals: lateral and longitudinal error, integral term (so that the policy knows why the PID produces its output)
+- Model output: 6–10 planned waypoints (ego coordinates), target speed, (if possible) top K=8 detected objects [x, y, vx, vy, length, width, class, confidence]
+- Map: curvature and slope of the route centreline over the next 30 m (Kookmin University slopes)
+- After normalisation, MLP (2×256). If the model's latent vector is available, it is an optional input (frozen, not trained).
 
-## 3. 보상 r_t
-| 항 | 식 | 목적 |
+## 3. Reward r_t
+| Term | Formula | Purpose |
 |---|---|---|
-| 진행 | + w_p · Δs (경로 진행 m) | 정체 방지 |
-| 충돌 | − 100, 에피소드 종료 | 안전 |
-| TTC | − w_ttc · max(0, 1.5 − TTC)² | 여유 확보 (시나리오 지표와 같은 정의) |
-| 차로·공사 | − w_lane · 차선 이탈량, 콘 이격 < 0.5 m 패널티 | 공사 구간 |
-| 편안함 | − w_j · jerk², − w_ay · a_lat² | 승차감 |
-| 잔차 크기 | − w_r · ‖Δu‖² | 기반 모델에서 필요할 때만 벗어나게 |
-| 필터 개입 | − 5 | 필터 의존 방지 |
-시나리오 성공 시 + 20 (docs/scenario_metrics.md 의 성공 판정과 같게).
+| Progress | + w_p · Δs (route progress, m) | Prevent standstill |
+| Collision | − 100, end of episode | Safety |
+| TTC | − w_ttc · max(0, 1.5 − TTC)² | Keep a margin (same definition as the scenario metrics) |
+| Lane and construction | − w_lane · lane departure, penalty for cone clearance < 0.5 m | Construction zones |
+| Comfort | − w_j · jerk², − w_ay · a_lat² | Ride comfort |
+| Residual magnitude | − w_r · ‖Δu‖² | Deviate from the base model only when needed |
+| Filter intervention | − 5 | Prevent reliance on the filter |
++ 20 on scenario success (same as the success criterion in docs/scenario_metrics.md).
 
-## 4. 학습 알고리즘
-- **SAC**(연속 행동, 표본 효율) 기본, 비교로 PPO. 잔차라 행동 분포를 0 근처로 초기화: 마지막 층 가중치 0, 엔트로피 목표 낮게.
-- **오프라인 워밍업**: 기반 모델+PID 주행 로그(Δu = 0)로 리플레이 버퍼 채움 + critic 선학습 (보수적 시작).
-- **환경 2단**: (a) 빠른 학습 환경 — 기록된 모델 출력 재생 + 운동학(자전거) 모델 + 시나리오 주체 재현, 수백만 스텝;
-  (b) CARLA 국민대 3D 맵 — sim 1/4 배속에서 미세조정·평가 (모델 추론이 실시간을 못 따라가므로 sync 고정 dt 0.05 s).
-- **커리큘럼**: 발동 TTC 3.0 → 1.5 s, 속도 20 → 50 km/h, 가림 없음 → 있음, 반폐쇄 → 전폐쇄, 평지 → 경사.
-- **도메인 무작위화**: 노면 마찰 0.7–1.0, 조향 지연 0–0.1 s, 카메라 외부파라미터 ±1°(소나타 실차 보정 오차 수준).
+## 4. Training algorithm
+- **SAC** (continuous actions, sample efficiency) by default, PPO for comparison. Because this is a residual, the action distribution is initialised near 0: last layer weights 0, low entropy target.
+- **Offline warm-up**: fill the replay buffer with base model + PID driving logs (Δu = 0) + pre-train the critic (conservative start).
+- **2-stage environment**: (a) fast training environment — replay of recorded model outputs + kinematic (bicycle) model + reproduction of the scenario actors, millions of steps;
+  (b) CARLA Kookmin University 3D map — fine-tuning and evaluation at 1/4 simulation speed (sync with fixed dt 0.05 s, because model inference cannot keep up with real time).
+- **Curriculum**: trigger TTC 3.0 → 1.5 s, speed 20 → 50 km/h, no occlusion → occlusion, partial closure → full closure, flat → slope.
+- **Domain randomisation**: road friction 0.7–1.0, steering delay 0–0.1 s, camera extrinsics ±1° (the level of calibration error on the real Sonata).
 
-## 5. 평가
-docs/scenario_metrics.md 의 SR·DS·min TTC·충돌 속도·반응 시간을 (a) 모델+PID, (b) +SafetyLayer, (c) +잔차 RL 로 같은 seed 에서 비교,
-학습에 안 쓴 도로 구간·날씨에서 일반화 보고. 잔차 크기 통계(평균 ‖Δu‖, 개입 빈도)로 "기반 모델을 얼마나 고쳤나"도 보고.
+## 5. Evaluation
+Compare SR, DS, min TTC, collision speed and reaction time from docs/scenario_metrics.md for (a) model+PID, (b) +SafetyLayer, (c) +residual RL on the same seeds,
+and report generalisation on road sections and weather not used in training. Residual magnitude statistics (mean ‖Δu‖, intervention frequency) also report "how much the base model was corrected".
 
-## 6. 모델을 받으면 할 일
-1. 모델 출력 형식(웨이포인트/속도/물체) 확인 → 관측 o 연결
-2. 기반 주행 로그 수집(시나리오 전 종류 × seed) → 워밍업 버퍼
-3. 빠른 학습 환경 구축 → SAC 학습 → CARLA 평가
+## 6. What to do once the model is received
+1. Check the model output format (waypoints/speed/objects) → connect it to observation o
+2. Collect base driving logs (all scenario types × seeds) → warm-up buffer
+3. Build the fast training environment → SAC training → CARLA evaluation

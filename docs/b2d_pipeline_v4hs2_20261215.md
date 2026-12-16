@@ -1,134 +1,134 @@
-# Bench2Drive 주행 모델·폐쇄 루프 준비 (2026-12-15)
+# Preparation of the Bench2Drive driving model and closed loop (2026-12-15)
 
-비전-언어 모델 학습과 캐시(`docs/b2d_v4hs2_port_20261215.md`)가 끝난 **뒤** 단계다. 코드와 CPU 시험까지 했고 아무것도 실행하지 않았다. GPU 로 확인한 것은 없다.
+These are the stages **after** vision-language model training and caching (`docs/b2d_v4hs2_port_20261215.md`) are finished. The code and CPU tests are done, and nothing has been run. Nothing has been verified on a GPU.
 
-## 1. 단계
+## 1. Stages
 
-사슬: `scripts/b2d/chain_driving_v4hs2_b2d_20261215.sh` (결과 `results/b2d_pipeline_v4hs2/`)
+Chain: `scripts/b2d/chain_driving_v4hs2_b2d_20261215.sh` (results in `results/b2d_pipeline_v4hs2/`)
 
-| 단계 | 하는 일 | 장치 |
+| Stage | What it does | Device |
 |---|---|---|
-| prep | 앵커 링크, 자차 입력 표, config 생성 | CPU(이미 한 번 실행함, 30 s) |
-| 대기 | `results/teacher_v4hs2_b2d/DONE`. `FAIL` 이 있으면 기록하고 계속 기다림. GPU 잠금은 처음 GPU 를 쓸 때 얻음 | |
-| geom | 3차원 머리 출력 → 기하 사전과 보정표, 자차 표와 캐시 대조 | CPU |
-| preflight | 진짜 캐시로 전 과정을 짧게: 1·2 단계 60 회씩, 작은 자료(구간 12 개)의 덤프 → MCMC 정답 → 미세조정 30 회 → GRPO 10 step. 손실·메모리·속도를 `preflight.txt` 에 남김 | GPU 4 |
-| stage1, stage2 | 학습 후 EMA 체크포인트 | GPU 4 |
-| mcmc | 학습 자료 전체에서 2 단계 모델의 계획 후보를 저장(덤프) → MCMC 정답 생성 → 미세조정 8,803 회 → EMA | GPU 4, 정답 생성은 CPU |
-| grpo | 시작 모델의 기준값 → 보상 척도 σ 측정 → GRPO 3,000 step(시드 0) → EMA | GPU 1(2 번). 나머지 3 장은 쉼 |
-| clverify | 폐쇄 루프용 실시간 비전-언어 모델 출력이 캐시와 같은지 확인 | GPU 1 |
-| closedloop | 220 경로, GPU 마다 CARLA 서버 1 개 | GPU 4 |
-| score | 공식 집계(주행 점수, 성공률, 능력별, 효율·승차감) | CPU |
+| prep | Anchor links, ego input table, config generation | CPU (already run once, 30 s) |
+| wait | `results/teacher_v4hs2_b2d/DONE`. If `FAIL` exists, it is logged and the chain keeps waiting. The GPU lock is acquired when a GPU is first used | |
+| geom | 3D head output → geometric priors and calibration table, cross-check of the ego table against the cache | CPU |
+| preflight | Short run of the whole process on the real cache: 60 iterations each of stages 1 and 2, then on a small dataset (12 segments) dump → MCMC targets → 30 fine-tuning iterations → 10 GRPO steps. Loss, memory and speed are recorded in `preflight.txt` | 4 GPUs |
+| stage1, stage2 | EMA checkpoint after training | 4 GPUs |
+| mcmc | Save the plan candidates of the stage 2 model over the whole training set (dump) → generate MCMC targets → 8,803 fine-tuning iterations → EMA | 4 GPUs, target generation on the CPU |
+| grpo | Reference values of the initial model → measure the reward scale σ → GRPO 3,000 steps (seed 0) → EMA | 1 GPU (no. 2). The other 3 are idle |
+| clverify | Check that the output of the online vision-language model for the closed loop matches the cache | 1 GPU |
+| closedloop | 220 routes, 1 CARLA server per GPU | 4 GPUs |
+| score | Official aggregation (driving score, success rate, per-ability results, efficiency and comfort) | CPU |
 
-- 실행: `nohup bash scripts/b2d/chain_driving_v4hs2_b2d_20261215.sh > /dev/null 2>&1 &`
-- 단계 끄기: `MCMC=0`, `GRPO=0`. 폐쇄 루프는 켜져 있는 마지막 단계의 EMA 로 달린다(GRPO → MCMC 미세조정 → 2 단계). 결과 폴더는 모델마다 따로라 나중에 켜도 앞 결과가 남는다.
-  `MCMC=0 GRPO=1` 이면 2 단계 모델에서 시작하고 모방 목표만 사람 궤적으로 바꾼다.
-- 중지: `touch results/b2d_pipeline_v4hs2/STOP`. 학습 중이면 그 학습이 끝난 뒤 멈추고, 폐쇄 루프 중이면 진행 중인 경로를 정리하고 멈춘다.
-- 실패하면 `FAIL` 에 이유를 쓰고 멈춘다. 고친 뒤 `FAIL` 을 지우고 같은 명령을 실행하면 이어진다.
-- 다시 실행하면 입력 서명(앞 단계, 체크포인트, config, 코드, 자료)이 같은 단계만 건너뛴다. 오래 걸리는 단계의 결과가 있는데 입력이 달라졌으면 GPU 를 쓰기 전에 멈춘다. `REDO_OK=1` 은 다시 하고, `KEEP="stage1"`(또는 `all`)은 그대로 쓴다. 다시 하면 뒤 단계도 다시 하고 옛 결과는 `<이름>.old_<시각>` 으로 남는다.
-- 일부만: `UNTIL=<단계>`(예: `stage2`, `mcmc`, `grpo`). 이미 끝난 단계를 주어도 거기서 멈춘다. 폐쇄 루프 fold: `CL_FOLD=A|B`. GPU 당 CARLA 수: `WPG`.
+- Run: `nohup bash scripts/b2d/chain_driving_v4hs2_b2d_20261215.sh > /dev/null 2>&1 &`
+- Disable stages: `MCMC=0`, `GRPO=0`. The closed loop drives with the EMA of the last enabled stage (GRPO → MCMC fine-tuning → stage 2). Each model has its own result folder, so earlier results are kept even if a stage is enabled later.
+  With `MCMC=0 GRPO=1`, GRPO starts from the stage 2 model and only the imitation target is changed to the human trajectory.
+- Stop: `touch results/b2d_pipeline_v4hs2/STOP`. During training, the chain stops after that training run finishes; during the closed loop, it cleans up the routes in progress and stops.
+- On failure the chain writes the reason to `FAIL` and stops. After fixing the problem, delete `FAIL` and run the same command to resume.
+- When re-run, only stages with the same input signature (preceding stage, checkpoint, config, code, data) are skipped. If a long-running stage has results but its inputs have changed, the chain stops before using a GPU. `REDO_OK=1` redoes the stage, and `KEEP="stage1"` (or `all`) uses the results as they are. Redoing a stage also redoes the later stages, and the old results are kept as `<name>.old_<time>`.
+- Partial run: `UNTIL=<stage>` (e.g. `stage2`, `mcmc`, `grpo`). The chain stops there even if the given stage has already finished. Closed-loop fold: `CL_FOLD=A|B`. CARLA servers per GPU: `WPG`.
 
-**에폭 수는 `tools/b2d_v4hs2/schedule.json` 한 곳에서 바꾼다**(지금 6, 3 — 2026-12-15 사용자 승인. 원래 조건은 12, 6). 반복 수, 저장 간격, EMA 값은 여기서 계산된다. 끝났거나 진행 중인 단계의 값을 바꾸면 사슬이 멈추고 묻는다.
+**The number of epochs is changed in one place, `tools/b2d_v4hs2/schedule.json`** (currently 6, 3 — approved by the user on 2026-12-15. The original setting was 12, 6). The iteration counts, save intervals and EMA values are calculated from it. If a value is changed for a stage that is finished or in progress, the chain stops and asks.
 
-## 2. 파일
+## 2. Files
 
-| 위치 | 내용 |
+| Location | Contents |
 |---|---|
-| `configs/b2d/c2_final_v4hs2/` | 1 단계, 2 단계, MCMC 미세조정(`sft_mcmc_ddp4.py` 4 장 학습, `sft_mcmc.py` GRPO 의 모델 config), GRPO(`grpo_gate.py`, `grpo_s0.py`, `grpo_s0_gt.py`), 평가 config(모두 생성 파일) |
-| `tools/b2d_v4hs2/` | config 생성, 캐시 로더, 지도 사전, 기하 사전·보정, 자료 준비, 가짜 캐시, GRPO 실행 파일(`grpo_entry.py`), 사전 점검용 작은 자료(`make_preflight.py`), 단계 사이 적재 검사(`check_stage_load.py`), 입력 서명(`sig_list.py`), CPU 시험 2 개 |
-| `closed-loop/b2d_plwam/` | 실시간 비전-언어 모델, 에이전트, 자세 이어붙이기, CARLA 기동, 220 경로 실행기, 집계, 캐시 대조, CPU 시험 |
-| `closed-loop/b2d_official_routes_55831bf/` | 공식 경로·날씨 xml 과 집계 도구. 저장소 커밋 `55831bf43c8097404157753afb21990a192c7a6d`, 해시는 `SOURCE.json` |
-| `data/infos/b2d_v4hs2_20261215/`, `data/kmeans/b2d_*.npy` | 자차 입력 표, 앵커 링크 |
+| `configs/b2d/c2_final_v4hs2/` | Stage 1, stage 2, MCMC fine-tuning (`sft_mcmc_ddp4.py` for 4-GPU training, `sft_mcmc.py` as the model config for GRPO), GRPO (`grpo_gate.py`, `grpo_s0.py`, `grpo_s0_gt.py`), evaluation configs (all generated files) |
+| `tools/b2d_v4hs2/` | Config generation, cache loader, map prior, geometric priors and calibration, data preparation, fake cache, GRPO executable (`grpo_entry.py`), small dataset for the preflight check (`make_preflight.py`), load check between stages (`check_stage_load.py`), input signature (`sig_list.py`), 2 CPU tests |
+| `closed-loop/b2d_plwam/` | Online vision-language model, agent, pose chaining, CARLA launch, 220-route runner, aggregation, cache cross-check, CPU tests |
+| `closed-loop/b2d_official_routes_55831bf/` | Official route and weather xml files and aggregation tools. Repository commit `55831bf43c8097404157753afb21990a192c7a6d`; hashes are in `SOURCE.json` |
+| `data/infos/b2d_v4hs2_20261215/`, `data/kmeans/b2d_*.npy` | Ego input table, anchor links |
 
-## 3. 학습 조건
+## 3. Training settings
 
-| 항목 | 1 단계 | 2 단계 |
+| Item | Stage 1 | Stage 2 |
 |---|---|---|
-| 배치 | 4 × 16 = 64 | 4 × 8 = 32 |
-| 반복 | 3,668 × 6 = 22,008 | 7,336 × 3 = 22,008 |
-| 예열 / 저장 간격 | 500 / 917 | 500 / 1,834 |
-| EMA 감쇠 / 예열 | 0.999601 / 1,003 | 0.999601 / 1,003 |
-| 학습률 / 가중치 감쇠 | 2e-4 / 1e-3 | 2e-4 / 0.01 |
+| Batch | 4 × 16 = 64 | 4 × 8 = 32 |
+| Iterations | 3,668 × 6 = 22,008 | 7,336 × 3 = 22,008 |
+| Warmup / save interval | 500 / 917 | 500 / 1,834 |
+| EMA decay / warmup | 0.999601 / 1,003 | 0.999601 / 1,003 |
+| Learning rate / weight decay | 2e-4 / 1e-3 | 2e-4 / 0.01 |
 
-| 항목 | MCMC 미세조정 | GRPO |
+| Item | MCMC fine-tuning | GRPO |
 |---|---|---|
-| 시작 | 2 단계 EMA | MCMC 미세조정 EMA |
-| 배치 | 4 × 8 = 32 | 기존 B2D 통일 설정 그대로(`configs/grpo_unified/b2d_s0.py`) |
-| 반복 | 8,803 | 3,000 step, 시드 0 |
-| 학습률 | 2e-5 고정 | 기존 설정 그대로 |
+| Starting point | Stage 2 EMA | MCMC fine-tuning EMA |
+| Batch | 4 × 8 = 32 | Existing unified B2D config as is (`configs/grpo_unified/b2d_s0.py`) |
+| Iterations | 8,803 | 3,000 steps, seed 0 |
+| Learning rate | 2e-5, constant | Existing config as is |
 
-- 1·2 단계의 학습률 예열은 500 회로 고정이라 에폭을 줄여도 그대로다(전체의 1.1 % → 2.3 %). 코사인 감소의 끝은 새 반복 수를 따른다.
-- MCMC 미세조정: 기존 B2D 의 1 장 35,212 회(배치 8)와 표본 수를 같게 하고 배치만 4 배로 했다. 학습률 2e-5 는 1 장 때 값 그대로다(배치 4 배에 맞춰 키우지 않음). 8,803 은 원래 2 단계(44,016)의 0.2 배로 정한 값이고, 2 단계를 반으로 줄인 뒤에도 바꾸지 않았다(지금은 0.4 배).
-- GRPO 학습 장면은 train 만 쓴다. 감시 기준(정지율, 진행 비율)에 걸려 일찍 멈추면 그때의 EMA 를 쓰고 `chain.log` 에 남긴다.
-- 덤프·학습·GRPO 에는 고정 순서 커널을 켜지 않는다(기존 도구가 거부함). 폐쇄 루프에서만 켠다.
+- The learning-rate warmup of stages 1 and 2 is fixed at 500 iterations, so it stays the same when the number of epochs is reduced (1.1 % → 2.3 % of the total). The end of the cosine decay follows the new iteration count.
+- MCMC fine-tuning: the number of samples matches the existing B2D run of 35,212 iterations on 1 GPU (batch 8), and only the batch is 4 times larger. The learning rate 2e-5 is unchanged from the 1-GPU run (not scaled up for the 4 times larger batch). 8,803 was originally set as 0.2 times stage 2 (44,016) and was not changed after stage 2 was halved (it is now 0.4 times).
+- GRPO uses training scenes from train only. If a monitoring criterion (stop rate, progress ratio) triggers early stopping, the EMA at that point is used and this is recorded in `chain.log`.
+- The fixed-order kernel is not enabled for dumps, training or GRPO (the existing tools reject it). It is enabled only in the closed loop.
 
-nuScenes 현재 모델과 같은 것: 비전-언어 모델 은닉과 질의 특징 입력, 검출 잡음 제거 학습, 점유 장면 사전, 학습형 지도 사전의 구조와 손실, 계획 확산, 기하 사전 규칙(점수 상위 8 개, 등속).
-B2D 에서 다른 것: 학습률·배치·해상도·앵커는 기존 B2D 설정이다. 지도 클래스가 4 개(점선, 실선, 이중 실선, 중앙선)라 지도 사전의 출력도 4 개다. nuScenes 코드는 3 개로 고정돼 있어 그대로 쓰면 중앙선 정답이 빠진다.
+Same as the current nuScenes model: vision-language model hidden-state and query-feature inputs, detection denoising training, occupancy scene prior, structure and losses of the learned map prior, planning diffusion, geometric prior rule (top 8 by score, constant velocity).
+Different in B2D: the learning rate, batch, resolution and anchors are the existing B2D settings. There are 4 map classes (dashed line, solid line, double solid line, center line), so the map prior also has 4 outputs. The nuScenes code is fixed at 3, so using it as is would drop the center-line targets.
 
-## 4. 시간과 디스크
+## 4. Time and disk
 
-**B2D 에서 잰 값은 아직 없다.** preflight 가 끝나면 `preflight.txt` 의 값으로 바꿔 본다.
+**There are no values measured on B2D yet.** Once preflight finishes, replace them with the values in `preflight.txt`.
 
-| 단계 | 시간(GPU 4 장) | 근거 |
+| Stage | Time (4 GPUs) | Basis |
 |---|---|---|
-| geom | 수 분(재지 않음) | 6,470 개에 39 s 중 대부분이 info 읽기. 전체는 49,929 개 |
-| stage1, 6 에폭 | 약 13–15 h | 15 h = 이식 문서의 가정(12 에폭 30 h)의 반. 13.3 h = 이전 nuScenes 모델 실측 2.17 s/회(배치 16, RTX PRO 6000) × 22,008 |
-| stage2, 3 에폭 | 약 7.5–10 h | 7.5 h = 같은 가정. 8.2 h = 이전 nuScenes 실측 1.34 s/회(배치 8) × 22,008. 10.0 h = 이전 B2D 모델 실측 1.63 s/회(H200, 배치 8, 1 장) × 22,008 |
-| mcmc: 덤프 | 약 5 h(거친 추정) | 이전 B2D 덤프 실측 0.83 s/프레임(H200, 프로세스 1 개당) × 예열 포함 약 258,000 프레임 ÷ 12 프로세스. 한 GPU 에 3 개를 함께 돌릴 때의 속도는 재지 않았다 |
-| mcmc: 정답 생성 | 재지 않음 | B2D 실측 기록 없음(CPU 32) |
-| mcmc: 미세조정 | 약 4 h | 이전 B2D 모델 실측 1.63 s/회(H200, 배치 8, 1 장) × 8,803. 4 장 동기화와 새 모듈은 빠져 있어 하한에 가깝다 |
-| grpo: 기준값·σ | 10–20 분(추정) | 잰 값 없음. 아래 GRPO step 시간에서 환산 |
-| grpo: 학습 | 약 3.3 h | 이전 B2D GRPO 실측 평균 3.98 s/step(H200 1 장) × 3,000. 통일 설정에 더해진 차로 이탈 조건은 빠져 있다 |
-| closedloop | 20–34 h | 경로당 22–37 분. 영상 만들기는 옛 서버 실측, 비전-언어 모델은 2.27 s/회 실측, 주행 모델은 추정 |
-| 합 | 약 53–72 h + 정답 생성 | mcmc 약 9 h 와 grpo 약 3.5 h 포함. 둘 다 끄면 약 41–59 h. 앞의 비전-언어 모델(2 에폭)은 이식 문서의 추정 58 h 로 따로 든다 |
+| geom | a few minutes (not measured) | Most of the 39 s for 6,470 entries was spent reading infos. The full set has 49,929 entries |
+| stage1, 6 epochs | about 13–15 h | 15 h = half of the assumption in the port document (30 h for 12 epochs). 13.3 h = 2.17 s/iteration measured on the previous nuScenes model (batch 16, RTX PRO 6000) × 22,008 |
+| stage2, 3 epochs | about 7.5–10 h | 7.5 h = same assumption. 8.2 h = 1.34 s/iteration measured on the previous nuScenes model (batch 8) × 22,008. 10.0 h = 1.63 s/iteration measured on the previous B2D model (H200, batch 8, 1 GPU) × 22,008 |
+| mcmc: dump | about 5 h (rough estimate) | 0.83 s/frame measured on the previous B2D dump (H200, per process) × about 258,000 frames including warm-up ÷ 12 processes. The speed with 3 processes sharing one GPU was not measured |
+| mcmc: target generation | not measured | No B2D measurement on record (32 CPUs) |
+| mcmc: fine-tuning | about 4 h | 1.63 s/iteration measured on the previous B2D model (H200, batch 8, 1 GPU) × 8,803. Close to a lower bound because 4-GPU synchronization and the new modules are not included |
+| grpo: reference values and σ | 10–20 min (estimate) | No measurement. Converted from the GRPO step time below |
+| grpo: training | about 3.3 h | Mean of 3.98 s/step measured on the previous B2D GRPO (1 H200) × 3,000. The lane-departure condition added in the unified config is not included |
+| closedloop | 20–34 h | 22–37 min per route. Image rendering was measured on the old server, the vision-language model was measured at 2.27 s/call, and the driving model is an estimate |
+| Total | about 53–72 h + target generation | Includes about 9 h for mcmc and about 3.5 h for grpo. About 41–59 h with both disabled. The preceding vision-language model (2 epochs) takes an additional 58 h, as estimated in the port document |
 
-2 단계의 값이 갈리는 까닭은 모른다(실측 때 GPU 를 다른 작업과 나눠 썼는지 기록이 없다). 이 서버는 H200 이므로 10 h 쪽에 가까울 수 있다. preflight 로 정한다.
+The reason the stage 2 values diverge is unknown (there is no record of whether the GPU was shared with other jobs during the measurement). This server has H200s, so the time may be closer to 10 h. Preflight will settle this.
 
-실측은 모두 이전 모델 값이고 여러 장 동기화와 이번에 더한 지도 사전은 들어 있지 않다.
+All measurements are from previous models and do not include multi-GPU synchronization or the newly added map prior.
 
-디스크: 캐시 약 0.63 TB(비전-언어 사슬이 만듦) 외에 체크포인트와 주행 기록이 든다(크기는 재지 않음, 사슬은 학습 전에 여유 200 GB 를 확인). 지금 여유 9.5 TB.
+Disk: in addition to the cache of about 0.63 TB (created by the vision-language chain), space is needed for checkpoints and driving records (size not measured; the chain checks for 200 GB of free space before training). Free space is currently 9.5 TB.
 
-## 5. CPU 시험 결과
+## 5. CPU test results
 
-| 시험 | 결과 |
+| Test | Result |
 |---|---|
-| `tools/b2d_v4hs2/test_cpu.py`: config, 실제 val 프레임 + 가짜 캐시로 1·2 단계 손실과 역전파(두 프레임씩), 평가 순전파 | 통과. 파일로 읽은 기하 사전과 실시간으로 넣은 기하 사전의 출력이 같고, 사전을 지우면 장면 특징이 바뀐다 |
-| 기하 사전·보정(`build_geom.py`, `calib_geom.py`) | 가짜 머리 출력 6,470 개로 끝까지 실행. 빠진 키프레임이 있으면 멈춘다 |
-| 자차 입력 표 | 학습 234,769, 평가 12,806 프레임이 모두 캐시 배정 규칙과 맞음 |
-| `closed-loop/b2d_plwam/test_agent_cpu.py`: 기록 clip 31 틱(학습하지 않은 가중치) | 통과. 같은 원본 영상을 넣으면 문장 토큰과 영상 값이 캐시 추출 경로와 완전히 같다. 에이전트의 주행 모델 입력은 영상(JPEG 를 한 번 더 거친 차이 0.006)과 키프레임 보정 위치(최대 0.021 m)만 다르고 나머지는 같다. GPS 잡음은 넣지 않았다 |
-| 실행기·집계(가짜 CARLA 와 평가기, 220 경로) | 이어 실행, STOP, 멈춤 감지, 같은 경로 반복 실패 시 중단, 끝나지 않은 결과의 점수 거부 |
-| 사슬(가짜 학습·덤프·GRPO·CARLA, 43 항목) | 통과. 처음부터 끝까지, 이어 실행, 단계 끄기 3 가지, `UNTIL`, 입력이 바뀌었을 때 멈춤·`KEEP`·`REDO_OK`, 앞 단계를 다시 하면 뒤도 다시 함, 나아간 실패와 제자리 실패의 재시도 횟수, GRPO 감시 중단, 적재 검사 실패, nvidia-smi 이상 출력, STOP, 강제 종료 뒤 자식과 잠금, 비전-언어 사슬 실패 |
-| `tools/b2d_v4hs2/test_mcmc_grpo_cpu.py`: 학습하지 않은 가중치 + 가짜 캐시, 학습 clip 2 개(60 프레임씩)로 덤프 → MCMC 정답 → 미세조정 → GRPO | 통과. MCMC 정답을 바꾸면 계획 손실 하나(시간 앵커 회귀)만 바뀐다. GRPO 3 step 뒤 이어서 1 step, 계획 경로 가중치만 바뀜, 최종 EMA 의 엄격 적재, `MCMC=0` 설정 1 step |
+| `tools/b2d_v4hs2/test_cpu.py`: configs, loss and backward pass of stages 1 and 2 with real val frames + fake cache (two frames each), evaluation forward pass | Passed. The output is the same whether the geometric prior is read from a file or supplied online, and removing the prior changes the scene features |
+| Geometric priors and calibration (`build_geom.py`, `calib_geom.py`) | Ran to completion with 6,470 fake head outputs. Stops if a keyframe is missing |
+| Ego input table | All 234,769 training and 12,806 evaluation frames agree with the cache assignment rule |
+| `closed-loop/b2d_plwam/test_agent_cpu.py`: 31 ticks of a recorded clip (untrained weights) | Passed. Given the same source images, the text tokens and image values are exactly the same as in the cache extraction path. The agent's driving-model input differs only in the images (a difference of 0.006 from one additional JPEG pass) and the keyframe-corrected position (at most 0.021 m); everything else is the same. GPS noise was not added |
+| Runner and aggregation (fake CARLA and evaluator, 220 routes) | Resumption, STOP, hang detection, abort when the same route fails repeatedly, refusal to score incomplete results |
+| Chain (fake training, dump, GRPO and CARLA, 43 items) | Passed. Start to finish, resumption, 3 ways of disabling stages, `UNTIL`, stopping when inputs change, `KEEP` and `REDO_OK`, redoing later stages when an earlier one is redone, retry counts for failures with and without progress, GRPO monitoring stop, load check failure, abnormal nvidia-smi output, STOP, child processes and lock after forced termination, vision-language chain failure |
+| `tools/b2d_v4hs2/test_mcmc_grpo_cpu.py`: untrained weights + fake cache, dump → MCMC targets → fine-tuning → GRPO on 2 training clips (60 frames each) | Passed. Changing the MCMC targets changes only one planning loss (temporal anchor regression). 3 GRPO steps followed by 1 resumed step, only planning-path weights change, strict loading of the final EMA, 1 step with the `MCMC=0` config |
 
-위 시험의 한계 두 가지.
-- 나눠 덤프의 본 실행 허용 차(선택 궤적 평균 0.03 m)는 확인하지 못했다. 예열 10 프레임 동안 후보 궤적의 차가 0.85 m 에서 0.035 m 로 줄어드는 것만 보았다. 본 실행은 예열 500 프레임이고 원래 허용 차로 검사해, 넘으면 멈춘다.
-- 학습하지 않은 모델은 표본이 모두 차로를 벗어나 보상이 0 이었다. GRPO 기울기가 이어지는지는 보상을 인공으로 바꿔 넣어 확인했다. 실제 보상으로 학습되는지는 보지 못했다.
+These tests have two limitations.
+- The tolerance for the split dump in the real run (mean 0.03 m on the selected trajectories) could not be verified. It was only observed that the difference between candidate trajectories falls from 0.85 m to 0.035 m over 10 warm-up frames. The real run uses 500 warm-up frames and is checked against the original tolerance; if it is exceeded, the chain stops.
+- With the untrained model, every sample left the lane, so the reward was 0. Whether the GRPO gradient flows was verified by artificially substituting the reward. Whether it learns from real rewards was not observed.
 
-비전-언어 모델의 실제 순전파, GPU 학습, 진짜 CARLA 는 시험하지 않았다.
+The actual forward pass of the vision-language model, GPU training and the real CARLA have not been tested.
 
-## 6. 학습과 폐쇄 루프의 남은 차이
+## 6. Remaining differences between training and the closed loop
 
-- **자세**: 평가용 GPS 에는 약 0.55 m 잡음이 있어 1.0 s 전 프레임과의 상대 위치가 중앙 0.92 m 틀린다(모의 잡음). 그래서 속도계와 나침반을 이어 붙여 쓴다. 기록 clip 에서 오차는 중앙 0.015 m, 95 % 0.091 m 다. 앞뒤 기울기는 이 방법으로 알 수 없다. 1.0 s 사이 기울기 변화는 중앙 0.12°, 95 % 1.2° 이고, 급가속 때 이전 카메라 투영이 약 11 화소(1,600 폭) 어긋난 예가 있었다.
-- **목표점**: 기존 에이전트처럼 잡음이 있는 GPS 로 계산한다.
-- **자차 상태의 조향**: 학습은 같은 프레임 값, 폐쇄 루프는 직전 틱 값이다(기존 방식 그대로).
+- **Pose**: the evaluation GPS has about 0.55 m of noise, so the position relative to the frame 1.0 s earlier has a median error of 0.92 m (simulated noise). The pose is therefore obtained by chaining speedometer and compass readings. On recorded clips the error has a median of 0.015 m and a 95 % value of 0.091 m. Pitch cannot be obtained with this method. The pitch change over 1.0 s has a median of 0.12° and a 95 % value of 1.2°, and in one example of hard acceleration the previous-camera projection was off by about 11 pixels (at a width of 1,600).
+- **Target point**: calculated from the noisy GPS, as in the existing agent.
+- **Steering in the ego state**: training uses the value of the same frame, while the closed loop uses the value of the previous tick (same as the existing method).
 
-## 7. GPU 에서 확인할 것
+## 7. What to verify on the GPU
 
-1. Vulkan 로더(`libvulkan.so.1`) 설치 뒤 CARLA 카메라 영상이 나오는지. 지금은 로더가 없어 폐쇄 루프가 시작 전에 멈춘다.
-2. preflight: 4 장 학습, 메모리, 속도.
-3. clverify: 실시간 모델과 캐시의 일치.
-4. 진짜 CARLA 로 경로 몇 개를 먼저 돌려 시간과 메모리를 잴 것. 실행기는 가짜 CARLA 로만 시험했다.
-   `run_220.py --routes <몇 경로 xml> --expect <개수>`
-5. 고정 순서 커널(`daf_det`)은 이 서버에서 컴파일하고 GPU 로 시험했다(2026-12-15). 폐쇄 루프는 컴파일된 파일이 있으면 자동으로 켠다. 폐쇄 루프 안에서의 동작은 아직 보지 않았다.
-6. mcmc·grpo 단계: CPU 에서 몇 프레임·몇 step 만 확인했다. 여러 프로세스 덤프의 속도, GRPO 의 메모리와 속도는 preflight 에서 처음 잰다. 덤프 프로세스 하나는 주기억 장치를 약 8 GB 쓴다(12 개 약 100 GB).
+1. Whether CARLA camera images are produced after the Vulkan loader (`libvulkan.so.1`) is installed. At present the loader is missing, so the closed loop stops before it starts.
+2. preflight: 4-GPU training, memory, speed.
+3. clverify: agreement between the online model and the cache.
+4. Run a few routes on the real CARLA first to measure time and memory. The runner has been tested only with a fake CARLA.
+   `run_220.py --routes <xml with a few routes> --expect <count>`
+5. The fixed-order kernel (`daf_det`) was compiled on this server and tested on a GPU (2026-12-15). The closed loop enables it automatically if the compiled file exists. Its behavior inside the closed loop has not been observed yet.
+6. mcmc and grpo stages: only a few frames and a few steps were verified on the CPU. The speed of the multi-process dump and the memory and speed of GRPO are measured for the first time in preflight. One dump process uses about 8 GB of main memory (about 100 GB for 12).
 
-## 8. 결정할 것
+## 8. Decisions to make
 
-| 결정 | 지금 값 |
+| Decision | Current value |
 |---|---|
-| Vulkan 로더 설치 | 하지 않음(폐쇄 루프의 필수 조건) |
-| 에폭 수 | 정함: 6, 3. 비전-언어 모델 SFT 도 2 에폭 한 단계(`stage_plan.txt` = `2`) |
-| MCMC 미세조정 길이 | 8,803 회(약 4 h). 2 단계처럼 반으로 줄이면 4,402 회(약 2 h) |
-| 폐쇄 루프에 쓸 비전-언어 모델 fold | A. 주행 모델은 두 fold 의 출력으로 학습된다 |
-| 학습률 | 기존 B2D 값 2e-4. nuScenes 1 단계는 3e-4 |
-| MCMC 정답 미세조정, GRPO | 둘 다 넣음(논문 순서). 시간이 모자라면 `MCMC=0`, `GRPO=0`. 둘을 합쳐 약 12.5 h + 정답 생성 |
-| GPU 당 CARLA 수 | 1. 10 경로로 잰 뒤 2 를 시도 |
+| Installing the Vulkan loader | Not done (a prerequisite for the closed loop) |
+| Number of epochs | Decided: 6, 3. The vision-language model SFT is also a single phase of 2 epochs (`stage_plan.txt` = `2`) |
+| Length of MCMC fine-tuning | 8,803 iterations (about 4 h). Halving it like stage 2 gives 4,402 iterations (about 2 h) |
+| Vision-language model fold for the closed loop | A. The driving model is trained on the outputs of both folds |
+| Learning rate | Existing B2D value 2e-4. nuScenes stage 1 uses 3e-4 |
+| MCMC target fine-tuning, GRPO | Both included (the order in the thesis). If time is short, `MCMC=0`, `GRPO=0`. Together they take about 12.5 h + target generation |
+| CARLA servers per GPU | 1. Try 2 after measuring with 10 routes |

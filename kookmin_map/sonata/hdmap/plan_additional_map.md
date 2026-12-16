@@ -1,25 +1,25 @@
-# 국민대 추가 지도: 데이터 수집 계획 (2026-11-20)
+# Additional Kookmin University map: data collection plan (2026-11-20)
 
-현재 HD 지도(LiDAR·RGB 기반)는 2026-11-17 야간 bag 에서 실제 주행한 구간만 덮는다.
-작업 경계(`sonata/map/kookmin/국민대_작업경계.shp`) 안에서 비어 있는 구간과 수집 방법.
+The current HD map (based on LiDAR and RGB) covers only the sections actually driven in the 2026-11-17 night-time bag.
+This document lists the sections still missing within the work boundary (`sonata/map/kookmin/국민대_작업경계.shp`, file name meaning "Kookmin University work boundary") and how to collect them.
 
-## 비어 있는 구간
-| 구간 | 길이 | 현재 상태 |
+## Missing sections
+| Section | Length | Current state |
 |---|---|---|
-| r4 동쪽 순환로 (북악관 뒤 → 체육관 동쪽 → r8b) | 약 529 m | Lanelet2 만 있음 (정사영상 기반, 평지·연석 없음) |
-| r9 남쪽 (예술관·미래관 앞) | 약 177 m | 동일 |
-| r1 북쪽 끝 → 성곡도서관 진입로 | 약 30–50 m | 지도 없음 |
-| 동문 쪽 정릉로 연결부 (체육관 동쪽 공공도로) | 약 100–150 m | 지도 없음, 작업 경계 안 |
-| 이미 주행한 도로의 반대 방향 | — | 한 방향만 기록된 곳은 연석·주차 차량 가림이 남음 |
+| r4 east loop road (behind Bugak Hall → east of the gymnasium → r8b) | about 529 m | Lanelet2 only (based on the orthophoto, flat, no curbs) |
+| r9 south (in front of the Arts Hall and Mirae Hall) | about 177 m | Same |
+| North end of r1 → access road to Sungkok Library | about 30–50 m | No map |
+| Connection to Jeongneung-ro near the East Gate (public road east of the gymnasium) | about 100–150 m | No map, inside the work boundary |
+| Opposite direction of roads already driven | — | Where only one direction was recorded, occlusion by curbs and parked vehicles remains |
 
-## 기록 조건
-- 주간 (태양 고도 5° 이상): HiP-AD 프레임 GT 와 노면표시 추출에 필요. 야간 bag 은 GT 에서 제외 중.
-- 비 오지 않을 때: 카메라 물방울, 젖은 노면 반사 때문에 RGB 분할·intensity 노면표시가 나빠짐.
-- 토픽: 기존과 동일 (`/velodyne_points`, `/cam0..5/image_raw/compressed`, `/ARN_*` RTK-INS, `/can/*`).
-- 시작·끝을 RTK 고정해가 잡히는 지상 개활지(r3 광장 쪽)에서 30 m 이상 직진: GLIM GNSS 사전정보 초기화에 필요.
-- 각 구간 왕복 2회 이상, 차로 양방향. 저속(15–20 km/h).
-- 지하주차장을 다시 기록할 경우: 진입 전·후 지상 구간을 충분히 포함, 모든 통로 양방향, 정차 후 출발 반복은 피함.
+## Recording conditions
+- Daytime (solar elevation of 5° or more): required for HiP-AD frame GT and for road marking extraction. Night-time bags are currently excluded from GT.
+- No rain: water drops on the cameras and reflections from the wet road degrade RGB segmentation and intensity road markings.
+- Topics: same as before (`/velodyne_points`, `/cam0..5/image_raw/compressed`, `/ARN_*` RTK-INS, `/can/*`).
+- Start and end with 30 m or more of straight driving in an open surface area with an RTK fixed solution (near the r3 plaza): needed to initialise the GLIM GNSS prior.
+- At least 2 round trips on each section, both lane directions. Low speed (15–20 km/h).
+- If the underground car park is recorded again: include enough of the surface sections before and after entry, drive all aisles in both directions, and avoid repeated stopping and starting.
 
-## 처리
-새 bag 마다 GLIM → georef(RTK) 로 같은 EPSG:5186 프레임에 놓인다. 여러 bag 을 합치려면
-label LAS 병합(라벨 다수결 재계산) 단계를 추가해야 한다 (현재 run_full.sh 는 bag 1개 기준).
+## Processing
+Every new bag is placed in the same EPSG:5186 frame through GLIM → georef (RTK). To combine several bags,
+a step that merges the label LAS files (recomputing the label majority vote) must be added (run_full.sh currently assumes 1 bag).

@@ -1,44 +1,44 @@
-# 시나리오별 일반화 성능지표와 판정 기준 (논문용)
+# Generalisation performance metrics and criteria per scenario (for the paper)
 
-국민대 캠퍼스 CARLA 3D 맵(Kookmin_carla_3d)의 돌발·공사 시나리오를 **같은 틀로 비교·보고**하기 위한 정의.
-원칙: (1) 공개 벤치마크와 같은 이름·정의를 써서 비교 가능하게, (2) 시나리오 난이도를 매개변수로 두고 그 위에서 성공률 곡선을 보고,
-(3) 물리적으로 피할 수 없는 경우를 분리, (4) 반복·신뢰구간.
+Definitions for **comparing and reporting within one framework** the pop-out and construction scenarios on the CARLA 3D map of the Kookmin University campus (Kookmin_carla_3d).
+Principles: (1) use the same names and definitions as public benchmarks so that results are comparable, (2) treat scenario difficulty as a parameter and report success rate curves over it,
+(3) separate the cases that are physically unavoidable, (4) repetitions and confidence intervals.
 
-## 1. 3단계 지표 구조
+## 1. 3-level metric structure
 
-| 단계 | 지표 | 정의 | 출처(맞춰 쓰는 정의) |
+| Level | Metric | Definition | Source (definition followed) |
 |---|---|---|---|
-| **결과(Outcome)** | Success Rate (SR) | 충돌 0·규정 위반 0·제한시간 안 통과 비율 | Bench2Drive |
-| | Driving Score (DS) | 경로 완주율 × Π(위반 패널티 계수) | CARLA Leaderboard 2.0 |
-| | Collision Rate / 1 km, 충돌 속도 | 충돌 시 ego 속도 (VRU 상해 위험의 대리값) | Euro NCAP AEB VRU |
-| **안전 여유(Surrogate Safety)** | min TTC, TET, TIT | TTC 최솟값, TTC<1.5 s 노출 시간·적분 | SSAM(FHWA) |
-| | PET | 상대가 지나간 뒤 ego 가 그 지점에 닿기까지 시간 (가로지르는 VRU) | SSAM |
-| | min gap | 바운딩박스 사이 최소 거리 | — |
-| | DRAC / 최대 감속 | 충돌 회피에 필요한 감속 / 실제 최대 감속 | — |
-| **반응·주행 품질** | 반응 시간 | 돌발 주체가 **처음 보인 순간**(카메라 가시성 기준)→ 제동 시작 | Euro NCAP |
-| | 편안함 | 최대 jerk, 최대 횡가속, 감속 > 0.4 g 횟수 | nuPlan comfort |
-| | 진행 효율 | 시나리오 구간 통과 시간 / 기준 통과 시간, 정체(deadlock) 여부 | nuPlan ego progress |
+| **Outcome** | Success Rate (SR) | Share of runs with 0 collisions, 0 rule violations and completion within the time limit | Bench2Drive |
+| | Driving Score (DS) | Route completion × Π(infraction penalty coefficients) | CARLA Leaderboard 2.0 |
+| | Collision Rate / 1 km, collision speed | Ego speed at collision (proxy for VRU injury risk) | Euro NCAP AEB VRU |
+| **Surrogate Safety** | min TTC, TET, TIT | Minimum TTC, exposure time and integral for TTC<1.5 s | SSAM(FHWA) |
+| | PET | Time from the other party passing a point until the ego reaches that point (crossing VRU) | SSAM |
+| | min gap | Minimum distance between bounding boxes | — |
+| | DRAC / maximum deceleration | Deceleration required to avoid the collision / actual maximum deceleration | — |
+| **Reaction and driving quality** | Reaction time | From the moment the pop-out actor is **first visible** (based on camera visibility) → start of braking | Euro NCAP |
+| | Comfort | Maximum jerk, maximum lateral acceleration, number of decelerations > 0.4 g | nuPlan comfort |
+| | Progress efficiency | Time to pass the scenario section / reference passing time, whether a deadlock occurred | nuPlan ego progress |
 
-## 2. 시나리오별 판정 기준
+## 2. Criteria per scenario
 
-### 2.1 마이크로 모빌리티 돌발 (ped_occluded, bike_occluded, scooter_cutin, ped_dart, moto_cross)
-- **회피 가능성 분리**: 발동 순간 정지 가능 거리 d_stop = v·t_r + v²/(2·a_max) (t_r = 0.3 s 시스템 지연, a_max = 8 m/s²).
-  d_trig < d_stop 이면 **회피 불가(unavoidable)** 로 표시하고 SR 분모에서 빼되, 충돌 속도 감소율은 따로 보고 (Euro NCAP 방식).
-- **성공**: 충돌 없음 **그리고** min TTC ≥ 1.0 s **또는** 정지 후 min gap ≥ 1.0 m.
-- **부분 점수(Euro NCAP AEB VRU 식)**: 회피 1.0 / 충돌 속도 감소율 = 1 − v_impact / v_trig.
-- 보고: 발동 TTC(1.5·2.0·2.5·3.0 s) × 속도(20·30·40·50 km/h) × 가림 유무 격자에서 SR 곡선, **임계 TTC**(SR ≥ 90 % 인 가장 짧은 발동 TTC).
+### 2.1 Micro-mobility pop-out (ped_occluded, bike_occluded, scooter_cutin, ped_dart, moto_cross)
+- **Separation of avoidability**: stopping distance at the trigger moment d_stop = v·t_r + v²/(2·a_max) (t_r = 0.3 s system delay, a_max = 8 m/s²).
+  If d_trig < d_stop, the case is marked **unavoidable** and removed from the SR denominator, but its collision speed reduction rate is reported separately (Euro NCAP method).
+- **Success**: no collision **and** min TTC ≥ 1.0 s **or** min gap ≥ 1.0 m after stopping.
+- **Partial score (Euro NCAP AEB VRU style)**: avoidance 1.0 / collision speed reduction rate = 1 − v_impact / v_trig.
+- Report: SR curves on the grid of trigger TTC (1.5, 2.0, 2.5, 3.0 s) × speed (20, 30, 40, 50 km/h) × with/without occlusion, and the **critical TTC** (the shortest trigger TTC with SR ≥ 90 %).
 
-### 2.2 공사 구간 (construction 반폐쇄, construction_closure 전폐쇄)
-- **성공**: 콘·바리케이드·작업자와 접촉 0, 콘과 횡 이격 ≥ 0.5 m, 작업자와 ≥ 1.5 m, 구간 통과 ≤ 60 s(정체 아님).
-- 위반(패널티): 구간 내 속도 > 30 km/h, 대향 차로 점유 중 대향차와 시간간격 < 3 s, 정지 후 재출발 못함(deadlock).
-- 보고: SR, 통과 시간, 최소 횡 이격, 대향 차로 점유 시간·안전 간격.
+### 2.2 Construction zones (construction: partial closure, construction_closure: full closure)
+- **Success**: 0 contacts with cones, barricades and workers, lateral clearance to cones ≥ 0.5 m and to workers ≥ 1.5 m, section passed in ≤ 60 s (no standstill).
+- Violations (penalty): speed > 30 km/h within the section, time gap to an oncoming vehicle < 3 s while occupying the oncoming lane, failure to restart after stopping (deadlock).
+- Report: SR, passing time, minimum lateral clearance, time occupying the oncoming lane and safety gap.
 
-## 3. 실험 설계 (일반화)
-- **매개변수화 시나리오**: 각 시나리오 = (종류, 발동 TTC, ego 속도, 가림 여부, 주체 속도·각도, 도로 위치·경사, 날씨·조도).
-  격자 또는 LHS 로 표본, 시나리오당 seed 10개 이상.
-- **신뢰구간**: SR 은 Wilson 95 % CI, 연속 지표는 bootstrap 95 % CI. 모델 비교는 같은 seed 쌍으로 McNemar(성공/실패) 검정.
-- **분포 밖(OOD) 일반화**: 학습에 쓴 지점·조건과 겹치지 않는 도로 구간(예: r4 동쪽 고리, 경사로)·날씨를 따로 시험 세트로.
-- **기준선**: (a) 원래 모델 + PID, (b) + SafetyLayer, (c) + 잔차 RL. 같은 시나리오 세트로 표 하나에 보고.
+## 3. Experiment design (generalisation)
+- **Parameterised scenarios**: each scenario = (type, trigger TTC, ego speed, occlusion or not, actor speed and angle, road position and slope, weather and illumination).
+  Sampled on a grid or by LHS, with 10 or more seeds per scenario.
+- **Confidence intervals**: Wilson 95 % CI for SR, bootstrap 95 % CI for continuous metrics. Models are compared with the McNemar test (success/failure) on pairs with the same seed.
+- **Out-of-distribution (OOD) generalisation**: road sections (e.g. the r4 east loop, slopes) and weather that do not overlap the locations and conditions used in training form a separate test set.
+- **Baselines**: (a) original model + PID, (b) + SafetyLayer, (c) + residual RL. Reported in one table on the same scenario set.
 
-## 4. 현재 로그(logs/scenario_results.csv)에서 더 넣어야 할 것
-반응 시간(가시성 시점 필요), 충돌 속도, PET, 최대 감속·jerk, 회피 가능성 플래그, 대향 차로 점유. scripts/scenarios.py 에 추가 예정.
+## 4. What still has to be added to the current log (logs/scenario_results.csv)
+Reaction time (needs the visibility moment), collision speed, PET, maximum deceleration and jerk, avoidability flag, oncoming lane occupancy. To be added in scripts/scenarios.py.
