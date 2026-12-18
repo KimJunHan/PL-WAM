@@ -2,10 +2,12 @@
 # 2026-12-18: Qwen3.5-397B-A17B (FP8) zero-shot geometry measurement on nuScenes val (table tab:vlm_vs_sensor), then the model folder is deleted (user decision 12-18).
 #   Starts after the nuScenes evaluation (markers/eval.done) and before the presentation queue: it takes the shared GPU lock first and holds it to the end.
 #   The model is deleted only when all 6,019 answers and metrics.json exist.
+#   Second start (16:10): the first smoke test failed (no C compiler for Triton) and the presentation queue took the lock, so this run waits for the lock until the presentation queue ends, ahead of NAVSIM.
 set -u
 cd /home1/irteam/data-vol1/github/PseudoLanguage-WAM || exit 1
 O=results/present/qwen35_397b_zeroshot; L=$O/run.log; M=/home1/irteam/data-vol1/src/HiP-AD/ckpts/qwen3.5-397b-a17b-fp8
 mkdir -p $O; log(){ echo "[$(date '+%F %T')] $*" >> $L; }
+export CC=/home1/irteam/data-vol1/anaconda3/envs/hipad_bw/bin/x86_64-conda-linux-gnu-gcc   # Triton needs a C compiler to build its launcher (smoke test 12-18 16:07 failed without it)
 VPY=/home1/irteam/data-vol1/envs/vllm/bin/python; PY=/home1/irteam/data-vol1/anaconda3/envs/hipad_bw/bin/python
 log "start pid $$ - waiting for results/nusc_pipeline/markers/eval.done"
 while [ ! -f results/nusc_pipeline/markers/eval.done ]; do sleep 30; done
