@@ -8,6 +8,8 @@ cd /home1/irteam/data-vol1/github/PseudoLanguage-WAM || exit 1
 O=results/present/qwen35_397b_zeroshot; L=$O/run.log; M=/home1/irteam/data-vol1/src/HiP-AD/ckpts/qwen3.5-397b-a17b-fp8
 mkdir -p $O; log(){ echo "[$(date '+%F %T')] $*" >> $L; }
 export CC=/home1/irteam/data-vol1/anaconda3/envs/hipad_bw/bin/x86_64-conda-linux-gnu-gcc   # Triton needs a C compiler to build its launcher (smoke test 12-18 16:07 failed without it)
+export CXX=/home1/irteam/data-vol1/anaconda3/envs/hipad_bw/bin/x86_64-conda-linux-gnu-g++ CUDA_HOME=/home1/irteam/data-vol1/envs/cuda13_home FLASHINFER_WORKSPACE_BASE=/home1/irteam/data-vol1/cache/flashinfer   # FlashInfer JIT needs nvcc; cuda13_home links the pip CUDA 13 toolkit of the vLLM env (smoke test 12-18 17:19 failed without it)
+export PATH=$CUDA_HOME/bin:/home1/irteam/data-vol1/envs/vllm/bin:$PATH
 VPY=/home1/irteam/data-vol1/envs/vllm/bin/python; PY=/home1/irteam/data-vol1/anaconda3/envs/hipad_bw/bin/python
 log "start pid $$ - waiting for results/nusc_pipeline/markers/eval.done"
 while [ ! -f results/nusc_pipeline/markers/eval.done ]; do sleep 30; done
